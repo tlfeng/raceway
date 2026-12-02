@@ -420,6 +420,10 @@ BASE_TRACKS = {
     'hv1024x-os-bbq':  ('1024 维 OS · BBQ(32x)', 20, None, False),
     'hv1024x-os-disk': ('1024 维 OS · on_disk(faiss)', 20, None, False),
     'sift1m':   ('SIFT 128 维 1M（l2_norm）', 12, 'SIFT', False),
+    # est=12 取自 20261126 diskbbq-ik-p1 实测（3 场 11~12min）；第 4 位 False =
+    # 不支持压缩变体（index.json 没有 index_codec/source_reuse 条件块，
+    # track_assert_storage_params 会直接挡掉 hvik-bbqdisk-codec-*）。
+    'hvik-bbqdisk': ('DiskBBQ+IK 复合稳定性', 12, 'jina+IK', False),
     'nested':   ('nested', 35, None),
     'ds-g1920': ('1920 维', 56, 'GIST'),
     'ds-j2048': ('2048 维', 49, 'jina'),
@@ -433,6 +437,7 @@ TRACK_GROUPS = [('ds', '维度扫描 ds-*（两套数据集：jina 系 / GIST �
                 ('geo', 'geonames（基座 / upsert 对比）'),
                 ('vector', '向量 hnsw / hv1024 / hv1024x 家族'), ('nested', 'nested')]
 BASE_GROUP = {'geo': 'geo', 'geonames-upsert': 'geo', 'hnsw': 'vector', 'sift1m': 'vector',
+              'hvik-bbqdisk': 'vector',
               'hv1024': 'vector', 'hv1024x': 'vector', 'hv1024x-bbqdisk': 'vector',
               'hv1024x-os': 'vector', 'hv1024x-os-bbq': 'vector',
               'hv1024x-os-disk': 'vector', 'nested': 'nested'}
