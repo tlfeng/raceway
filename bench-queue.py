@@ -67,7 +67,10 @@ STATUS_SKIP = 'SKIP'
 STATUS_DEADLINE = 'DEADLINE-SKIP'
 STATUS_FAILS = (
     'ENGINE-FAIL', 'JDK-SWAP-FAIL', 'JDK-FIX-FAIL', 'JDK-ASSERT-FAIL',
-    'COLD-START-FAIL', 'CLUSTER-NOT-READY', 'HEAP-ASSERT-FAIL',
+    'COLD-START-FAIL', 'CLUSTER-NOT-READY', 'NODE-NOT-READY', 'HEAP-ASSERT-FAIL',
+    # 集群级 ops.status gate 放行但某台节点还没接活（OS 对未就绪节点回 401 而非 503，
+    # rally 逐台试到它就整场中止）—— 见 run-bench.sh 的 nodes_auth_ready
+    # （276cd1c）。漏登记的话这一类失败既不算失败也不算跳过，连续失败告警不响。
     'CPU-ASSERT-FAIL', 'METRIC-NULL-FAIL', 'WRITE-FAIL', 'QUERY-FAIL',
     'SEG-ASSERT-FAIL', 'ENV-FAIL', 'RACE-FAIL',
     # 场前环境/编排失败：runner 在 run_field 的最前面就会写这三行，
