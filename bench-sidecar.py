@@ -417,6 +417,55 @@ def segments_open_nondot(stats_text, list_text):
             "excluded": excluded or None}
 
 
+def business_index_segments(text):
+    """<index>/_segments → {index, count} | None（只数主分片，副本不计）
+
+    这是唯一"就是赛道那个索引"的段数探针。`_all/_stats/segments` 的 open-非点号汇总
+    在 OpenSearch 上会被非点号系统索引污染（security-auditlog-YYYY.MM.DD 实测 +4 段）。
+    """
+    j = probe_json(text)
+    if not isinstance(j, dict) or not isinstance(j.get("indices"), dict) or len(j["indices"]) != 1:
+        return None
+    (name, body), = list(j["indices"].items())
+    total = 0
+    seen = 0
+    for shards in ((body or {}).get("shards") or {}).values():
+        for sh in (shards or []):
+            if not (sh.get("routing") or {}).get("primary", True):
+                continue        # 副本分片段数与赛末 merge 无关
+            # _segments 用 num_committed_segments；num_segments 是 _stats 的字段名
+            n = sh.get("num_committed_segments")
+            if not isinstance(n, int):
+                seg = sh.get("segments")
+                n = len(seg) if isinstance(seg, dict) else None
+            if isinstance(n, int):
+                total += n
+                seen += 1
+    if not seen:
+        return None
+    return {"index": name, "count": total,
+            "shards": seen if seen else None}
+
+
+def segment_stats(index_text, stats_text, list_text):
+    """段数口径：业务索引优先，回退 open-非点号汇总，两者都缺才返回 None。"""
+    biz = business_index_segments(index_text)
+    base = segments_open_nondot(stats_text, list_text)
+    if not biz:
+        if base:
+            base.setdefault("caliber", "open_nondot_all")
+        return base
+    out = {"count": biz["count"], "per_index": {biz["index"]: biz["count"]},
+           "caliber": "business_index", "excluded": {}}
+    if base:
+        excl = dict(base.get("excluded") or {})
+        for name, cnt in (base.get("per_index") or {}).items():
+            if name != biz["index"]:
+                excl[name] = {"count": cnt, "status": "open", "reason": "非本赛道索引"}
+        out["excluded"] = excl or None
+    return out
+
+
 def node_extras(full_stats_text):
     """从完整 _nodes/stats 探针里取"引擎压力与健康"指标。
 
@@ -698,8 +747,9 @@ def main():
         # 段数干净口径（open 且非 "." 系统索引）：跨引擎比段数用它，
         # 不要用 rally 的 _all.primaries 口径（被系统索引碎片污染）——
         # FINDING-ez-forcemerge-segment-count-20261113
-        "segment_stats": segments_open_nondot(read(args.raw, "indices-segments.txt"),
-                                              read(args.raw, "indices-list.txt")),
+        "segment_stats": segment_stats(read(args.raw, "index-segments.txt"),
+                                        read(args.raw, "indices-segments.txt"),
+                                        read(args.raw, "indices-list.txt")),
         # 业务索引体积（主分片口径）：跨引擎比"索引多大"用它；cluster_extras 的
         # store_size_bytes 是节点求和，分母里带着各自的系统索引
         "index_size": index_size_stats(read(args.raw, "index-stats.txt")),

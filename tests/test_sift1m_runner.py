@@ -642,5 +642,89 @@ class TestNodeReadiness(unittest.TestCase):
                       '只探一台会漏掉 rally 逐台试的其它节点')
 
 
+class TestSegmentCaliber(unittest.TestCase):
+    """"open 且非点号"在 OpenSearch 上仍然会被系统索引污染。
+
+    真机（第 2 行 os-bbq）：sidecar 报 7 段，而 index-segments.txt 里每个主分片都是 1 段
+    —— 多出来的 4 段来自不带点号前缀的 security-auditlog-YYYY.MM.DD。EZ/ES 的系统索引
+    都带点号，所以旧规则在那两家恰好干净，属于漏判而非正确。
+    """
+
+    def _m(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            '_bs_seg', os.path.join(ROOT, 'bench-sidecar.py'))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    def test_business_index_wins_over_open_nondot(self):
+        m = self._m()
+        biz = json.dumps({'_shards': {'total': 3, 'successful': 3, 'failed': 0},
+                          'indices': {'sift-release-1m': {'shards': {
+                              '0': [{'num_committed_segments': 1, 'segments': {'_a': {}},
+                                 'routing': {'primary': True, 'node': 'n1'}}],
+                              '1': [{'num_committed_segments': 1, 'segments': {'_b': {}},
+                                 'routing': {'primary': True, 'node': 'n2'}}],
+                              '2': [{'num_committed_segments': 1, 'segments': {'_c': {}},
+                                 'routing': {'primary': True, 'node': 'n3'}}]}}}})
+        allstats = json.dumps({'indices': {
+            'sift-release-1m': {'primaries': {'segments': {'count': 3}}},
+            'security-auditlog-2026.12.02': {'primaries': {'segments': {'count': 4}}},
+            '.opendistro_security': {'primaries': {'segments': {'count': 2}}}}})
+        listing = json.dumps([{'index': 'sift-release-1m', 'status': 'open'},
+                              {'index': 'security-auditlog-2026.12.02', 'status': 'open'},
+                              {'index': '.opendistro_security', 'status': 'open'}])
+        got = m.segment_stats(biz, allstats, listing)
+        self.assertEqual(got['count'], 3, '把非点号系统索引算进来了（真机实测会是 7）')
+        self.assertEqual(got['caliber'], 'business_index')
+        self.assertIn('security-auditlog-2026.12.02', got['excluded'],
+                      '被排除的索引必须留痕，否则差值无从审计')
+        self.assertEqual(got['excluded']['security-auditlog-2026.12.02']['count'], 4)
+
+    def test_replica_shards_not_counted(self):
+        m = self._m()
+        biz = json.dumps({'indices': {'sift-release-1m': {'shards': {
+            '0': [{'num_committed_segments': 1, 'routing': {'primary': True}},
+                   {'num_committed_segments': 3, 'routing': {'primary': False}}]}}}})
+        self.assertEqual(m.business_index_segments(biz)['count'], 1,
+                         '副本分片段数不该计入（副本段数与赛末 merge 无关）')
+
+    def test_uses_committed_segments_not_stats_field(self):
+        """_segments 与 _stats 的字段名不同：取错键会静默回退到被污染的老口径。"""
+        m = self._m()
+        only_len = json.dumps({'indices': {'i': {'shards': {
+            '0': [{'segments': {'_1': {}, '_2': {}}, 'routing': {'primary': True}}]}}}})
+        self.assertEqual(m.business_index_segments(only_len)['count'], 2,
+                         'num_committed_segments 缺失时应退回 len(segments)')
+        wrong = json.dumps({'indices': {'i': {'shards': {
+            '0': [{'num_segments': 1, 'routing': {'primary': True}}]}}}})
+        self.assertIsNone(m.business_index_segments(wrong),
+                          '只带 _stats 字段名的输入不该被当成 _segments 解析成功')
+
+    def test_falls_back_when_probe_missing(self):
+        m = self._m()
+        allstats = json.dumps({'indices': {'geonames': {'primaries': {'segments': {'count': 1}}}}})
+        listing = json.dumps([{'index': 'geonames', 'status': 'open'}])
+        got = m.segment_stats(None, allstats, listing)
+        self.assertEqual(got['caliber'], 'open_nondot_all', '老 campaign 的回退路径要标口径')
+        self.assertEqual(got['count'], 1)
+
+    def test_real_capture_from_this_campaign(self):
+        """端到端：直接吃 48 场战役第 2 行的真机原始探针。"""
+        base = os.path.join(ROOT, 'campaigns', 'jdk3-20261203-025221', 'logs', 'fp',
+                            'os390-sift1m-os-bbq-r1-wq')
+        if not os.path.isdir(base):
+            self.skipTest('真机产物不在了（campaign 目录会被清理）')
+
+        def rd(n):
+            p = os.path.join(base, n)
+            return open(p, encoding='utf-8').read() if os.path.exists(p) else None
+        got = self._m().segment_stats(rd('index-segments.txt'), rd('indices-segments.txt'),
+                                      rd('indices-list.txt'))
+        self.assertEqual(got['count'], 3, '真机每主分片 1 段 × 3 分片')
+        self.assertEqual(got['caliber'], 'business_index')
+
+
 if __name__ == '__main__':
     unittest.main()
