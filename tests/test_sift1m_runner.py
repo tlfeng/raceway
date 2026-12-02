@@ -337,6 +337,13 @@ class TestArmsWiring(unittest.TestCase):
         self.assertEqual(arms['bbq'].get('mode'), None, 'bbq 臂不该带 on_disk')
         self.assertEqual(arms['disk']['method']['engine'], 'faiss')
         self.assertEqual(arms['disk']['mode'], 'on_disk')
+        for arm_name, arm in arms.items():
+            # OpenSearch 的 knn_vector 依赖 index.knn=true 启用插件；漏了它 create-index
+            # 直接被拒，bulk 转而自动建索引 → 段门禁与 knn 全部 error_rate=1（20261203 踩过）
+            idx = render_file(os.path.join(ROOT, 'tracks', 'sift1m-os', 'index.json'),
+                              {'os_arm': arm_name})
+            self.assertTrue(idx['settings']['index'].get('knn'),
+                            '%s 臂缺 settings.index.knn' % arm_name)
         for arm in arms.values():
             self.assertEqual(arm['dimension'], 128)
             self.assertEqual(arm['space_type'], 'l2', 'SIFT 是欧氏集，不是 cosinesimil')
@@ -411,6 +418,49 @@ def _import(name):
         sys.path.insert(0, ROOT)
     return importlib.import_module(name)
 
+
+
+class TestApiCreds(unittest.TestCase):
+    """OS 场次的 store_size / doc_count / segments / recall 全靠管控 API 取数。
+
+    凭证写死成 Easysearch 那套时，失效方式是静默的：rally 的 track_options 走另一条
+    正确通道 → 判定照常 VALID，只有 sidecar 与 recall 拿到 401 空响应，结果就是
+    "有吞吐、没体积、没召回"。首轮 OS 场实测踩过。
+    """
+
+    FAKE_IBS = ('IBS_ROOT=/tmp/raceway-test-ibs.$$; mkdir -p "$IBS_ROOT/configs"; '
+                'printf \'OS_ADMIN_USER=osadmin\\nOS_INITIAL_ADMIN_PASSWORD=ossecret\\n\' '
+                '> "$IBS_ROOT/configs/.env"; export IBS_ROOT')
+
+    def _creds(self, engine_name, arg=''):
+        p = bash_run(self.FAKE_IBS + '\n' + runner_function('ibs_ens_val')
+                     + runner_function('api_creds')
+                     + 'api_creds %s\n' % arg,
+                     env_extra={'ENGINE_NAME': engine_name,
+                                'ADMIN_USER': 'ezuser', 'ADMIN_PW': 'ezpass'})
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        return p.stdout.strip()
+
+    def test_routes_by_engine(self):
+        self.assertEqual(self._creds('easysearch'), 'ezuser:ezpass')
+        self.assertEqual(self._creds('elasticsearch'), 'ezuser:ezpass')
+        self.assertEqual(self._creds('opensearch'), 'osadmin:ossecret',
+                         'OS 的 admin 凭证只在 ibs env 里，必须从那边取')
+        self.assertEqual(self._creds('whatever', 'opensearch'), 'osadmin:ossecret',
+                         '显式传引擎名时应优先于 ENGINE_NAME')
+
+    def test_no_hardcoded_creds_in_capture_paths(self):
+        sidecar = runner_function('sidecar_capture')
+        probe = runner_function('recall_probe')
+        self.assertNotIn('-u "$ADMIN_USER:$ADMIN_PW"', sidecar,
+                         'sidecar 又写死 Easysearch 凭证了')
+        self.assertIn('CREDS=$(api_creds "$eng")', sidecar)
+        self.assertNotIn('--user "$ADMIN_USER"', probe, 'recall 探针又写死了')
+        self.assertIn('CREDS=$(api_creds', probe)
+        # 加密门的 _encryption/status 是 Easysearch 专属 API，那一处写死是有意的
+        src = open(os.path.join(ROOT, "run-bench.sh"), encoding="utf-8").read()
+        self.assertEqual(src.count('-u "$ADMIN_USER:$ADMIN_PW"'), 1,
+                         '写死点数量变了：新增的管控取数要么用 api_creds，要么说明理由')
 
 if __name__ == '__main__':
     unittest.main()

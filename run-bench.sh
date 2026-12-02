@@ -742,6 +742,19 @@ ibs_ens_val() { # <KEY>
   printf '%s' "${v//\"/}"
 }
 
+# 管控 API 的 user:pass —— 按引擎各取各的源：Easysearch/Elasticsearch 用 vm-bench.env 的
+# ADMIN_USER/ADMIN_PW，OpenSearch 的 admin 凭证只住在 ibs env 里。写死一侧的后果是静默的：
+# 场照样 VALID（rally 的 track_options 是另一条正确通道），但 sidecar 的 store_size/
+# doc_count/segments 与 recall 探针全部拿到 401 空响应 —— 看板上有吞吐、没体积。
+api_creds() { # [engine] —— 输出 user:pass
+  local e="${1:-$ENGINE_NAME}"
+  if [ "$e" = opensearch ]; then
+    printf '%s:%s' "$(ibs_ens_val OS_ADMIN_USER)" "$(ibs_ens_val OS_INITIAL_ADMIN_PASSWORD)"
+  else
+    printf '%s:%s' "$ADMIN_USER" "$ADMIN_PW"
+  fi
+}
+
 # 确保引擎已安装且 build 正确。以 ip.txt 第4列完整 build 号为部署状态单一事实来源
 # （REST 只报 version core，无法区分 build 号 → live 探测对 build 差异必然漏判）。
 ensure_engine() { # <engine>
@@ -846,7 +859,8 @@ cpu_affinity_assert() { # <engine>
     fi
   done
   # JVM 视角确认（非硬性卡点）：_nodes/os 的 available_processors 应等于绑核数
-  jvmn=$(curl -sk -u "$ADMIN_USER:$ADMIN_PW" --max-time 10 "https://${VM_IPS[0]}:$HTTP_PORT/_nodes/os" 2>/dev/null \
+  local CREDS; CREDS=$(api_creds)
+  jvmn=$(curl -sk -u "$CREDS" --max-time 10 "https://${VM_IPS[0]}:$HTTP_PORT/_nodes/os" 2>/dev/null \
     | python3 -c "import json,sys;d=json.load(sys.stdin).get('nodes',{});v={n.get('os',{}).get('available_processors') for n in d.values()};print(v.pop() if len(v)==1 else '?')" 2>/dev/null || echo "?")
   if [ "$jvmn" != "$EXPECT_CPU_CORES" ]; then
     log "  CPU-GATE WARN: JVM availableProcessors=$jvmn ≠ $EXPECT_CPU_CORES（掩码已生效但 JVM 未跟随？查 JDK 版本）"
@@ -1108,8 +1122,10 @@ monitor_start() { # <fid-phase> <eng>，任一节点未启动则整场 ENV 不�
   safe_abs_path "$MON_DIR" || return 1
   ACTIVE_MONITOR="$fid"; MONITOR_OK=1
   for ip in "${VM_IPS[@]}"; do
-    vm_retry "$ip" "RACEWAY_MON_DIR=$(shell_quote "$MON_DIR") ENGINE_MARK=$(shell_quote "$dir") '$MON_DIR/load-monitor.sh' start $(shell_quote "$fid")" \
-      || { log "  $ip 监控启动失败"; MONITOR_OK=0; }
+    # 远端 stderr 落盘：启动失败的真实原因（flock 抢占、身份校验拒绝、目录不可写）
+    # 只有这一条通道能看见，吞掉就只能靠 mon-*.lock/pid 的残留形态反推。
+    vm_retry "$ip" "RACEWAY_MON_DIR=$(shell_quote "$MON_DIR") ENGINE_MARK=$(shell_quote "$dir") '$MON_DIR/load-monitor.sh' start $(shell_quote "$fid")" 2>>"$CAMP_DIR/logs/mon-$ip.log" \
+      || { log "  $ip 监控启动失败（详见 logs/mon-$ip.log）"; MONITOR_OK=0; }
   done
   [ "$MONITOR_OK" = 1 ]
 }
@@ -1119,7 +1135,7 @@ monitor_stop() { # <fid-phase> —— 每节点保留身份与 NO-DATA，绝不�
   mkdir -p "$mondir" || return 1
   for k in "${!VM_IPS[@]}"; do
     ip="${VM_IPS[$k]}"; f="$mondir/$fid-${VM_NAMES[$k]}"
-    vm_retry "$ip" "RACEWAY_MON_DIR=$(shell_quote "$MON_DIR") '$MON_DIR/load-monitor.sh' stop $(shell_quote "$fid")" || ok=0
+    vm_retry "$ip" "RACEWAY_MON_DIR=$(shell_quote "$MON_DIR") '$MON_DIR/load-monitor.sh' stop $(shell_quote "$fid")" 2>>"$CAMP_DIR/logs/mon-$ip.log" || { log "  $ip 监控停止失败（详见 logs/mon-$ip.log）"; ok=0; }
     vm_retry "$ip" "cat '$MON_DIR/mon-$fid.csv'" "$f.csv.tmp" || ok=0
     mv "$f.csv.tmp" "$f.csv" || ok=0
     if vm_retry "$ip" "RACEWAY_MON_DIR=$(shell_quote "$MON_DIR") VERDICT_STEAL_MAX=$(shell_quote "$VERDICT_STEAL_MAX") VERDICT_FOREIGN_MAX=$(shell_quote "$VERDICT_FOREIGN_MAX") '$MON_DIR/load-monitor.sh' summary '$MON_DIR/mon-$fid.csv'" "$f-summary.raw"; then
@@ -1443,40 +1459,41 @@ sidecar_capture() { # <fid> <w|q> <tk> <rnd> <att> <track_dir> <track_params> [c
   local d="$FP_DIR/$fid-$ph" eng dir ip ch
   [ -n "$FP_DIR" ] && [ -d "$FP_DIR" ] || { log "  警告: 环境指纹未就绪，跳过 sidecar $fid-$ph"; return 0; }
   eng="$ENGINE_NAME"; dir=$(eng_dir_of "$eng")
+  local CREDS; CREDS=$(api_creds "$eng")
   case "$ph" in w) ch="write-only";; q) ch="query-only";; *) ch="${8:-full}";; esac
   mkdir -p "$d"
   cp -f "$FP_DIR/host.txt" "$FP_DIR/virsh.txt" "$CAMP_DIR/PACKAGES.txt" "$d/" 2>/dev/null
   mv "$d/PACKAGES.txt" "$d/packages.txt" 2>/dev/null
   for ip in "${VM_IPS[@]}"; do cp -f "$FP_DIR/vm-$ip.txt" "$d/" 2>/dev/null; done
-  curl -sk -u "$ADMIN_USER:$ADMIN_PW" --max-time 25 \
+  curl -sk -u "$CREDS" --max-time 25 \
     "https://${VM_IPS[0]}:$HTTP_PORT/_nodes/_all/jvm,os,process,settings" > "$d/nodes-info.txt" 2>&1 || true
-  curl -sk -u "$ADMIN_USER:$ADMIN_PW" --max-time 25 \
+  curl -sk -u "$CREDS" --max-time 25 \
     "https://${VM_IPS[0]}:$HTTP_PORT/_nodes/_all/stats/jvm,os,process,indices" > "$d/nodes-stats.txt" 2>&1 || true
   # 完整 stats：thread_pool(拒绝/排队) / breaker(熔断) / query_cache(命中) /
   # indices.search.query_time(引擎侧累计查询耗时) / fs(磁盘) 只在全量里有。
   # EasySearch 不认 _nodes/stats/<metric> 形式（会 400）→ 抓不带 metric 名的全量。
   # 缺这一路的后果：线程池是否打爆、缓存命中、引擎侧累计查询耗时全部无从回答 ——
   # 饱和与限流在数据上不可区分。
-  curl -sk -u "$ADMIN_USER:$ADMIN_PW" --max-time 25 \
+  curl -sk -u "$CREDS" --max-time 25 \
     "https://${VM_IPS[0]}:$HTTP_PORT/_nodes/_all/stats" > "$d/nodes-stats-full.txt" 2>&1 || true
   for ip in "${VM_IPS[@]}"; do vm "$ip" "$dir/jdk/bin/java -version 2>&1" > "$d/jdk-$ip.txt" 2>/dev/null; done
   # 实测生效的索引 settings（codec 类结论的可证明性来源：烘进赛道 ≠ 集群里真是这个值）
   local sidx; sidx=$(track_index "$tk")
-  [ -n "$sidx" ] && curl -sk -u "$ADMIN_USER:$ADMIN_PW" --max-time 25 \
+  [ -n "$sidx" ] && curl -sk -u "$CREDS" --max-time 25 \
     "https://${VM_IPS[0]}:$HTTP_PORT/$sidx/_settings?flat_settings=true" > "$d/index-settings.txt" 2>&1 || true
   # 每分片真实段数（force merge 后应为每分片 1 段；段数没收敛就不该进查询口径）
-  [ -n "$sidx" ] && curl -sk -u "$ADMIN_USER:$ADMIN_PW" --max-time 25 \
+  [ -n "$sidx" ] && curl -sk -u "$CREDS" --max-time 25 \
     "https://${VM_IPS[0]}:$HTTP_PORT/$sidx/_segments" > "$d/index-segments.txt" 2>&1 || true
   # 段数口径修正的数据源（FINDING-ez-forcemerge-segment-count-20261113）：
   # rally 赛末的 _all.primaries.segments.count 会把 .security 等系统索引碎片一并计入
   # （EZ 3.0.0 实测 .security 8 docs/8 段且永不合并 → EZ 报 11 段 vs ES 3 段）。
   # 这两个探针供 bench-sidecar 重算干净口径：只数 open 且非 "." 开头的业务索引。
-  curl -sk -u "$ADMIN_USER:$ADMIN_PW" --max-time 25 \
+  curl -sk -u "$CREDS" --max-time 25 \
     "https://${VM_IPS[0]}:$HTTP_PORT/_cat/indices?format=json&h=index,status" > "$d/indices-list.txt" 2>&1 || true
-  curl -sk -u "$ADMIN_USER:$ADMIN_PW" --max-time 25 \
+  curl -sk -u "$CREDS" --max-time 25 \
     "https://${VM_IPS[0]}:$HTTP_PORT/_all/_stats/segments" > "$d/indices-segments.txt" 2>&1 || true
   # 实测生效的映射（dot_product / index_options.type —— 决定跑的是不是目标量化格式）
-  [ -n "$sidx" ] && curl -sk -u "$ADMIN_USER:$ADMIN_PW" --max-time 25 \
+  [ -n "$sidx" ] && curl -sk -u "$CREDS" --max-time 25 \
     "https://${VM_IPS[0]}:$HTTP_PORT/$sidx/_mapping" > "$d/index-mapping.txt" 2>&1 || true
   python3 "$LIB_DIR/bench-sidecar.py" --raw "$d" --out "$CAMP_DIR/results/$fid-$ph-sidecar.json" \
     --campaign "$CAMP_ID" --fid "$fid" --phase "$ph" --race-id "$LAST_RACE_ID" \
@@ -1502,12 +1519,13 @@ recall_probe() { # <fid> <track_dir> <track_key>
     script="${RECALL_SCRIPT:-/testing/aijiami-perf-test/hv-bench/hv-recall-self.py}"
   fi
   [ -f "$script" ] || { log "  警告: recall 探针脚本缺失: $script（跳过）"; return 0; }
+  local CREDS; CREDS=$(api_creds "${eng:-$ENGINE_NAME}")
   local idx host; idx=$(track_index "$tk"); host="https://${VM_IPS[0]}:$HTTP_PORT"
   local k cand out
   for spec in "10 100" "100 1000"; do
     k="${spec%% *}"; cand="${spec##* }"
     out="$CAMP_DIR/results/recall-$fid-k$k.json"
-    if python3 "$script" --host "$host" --user "$ADMIN_USER" --password "$ADMIN_PW" \
+    if python3 "$script" --host "$host" --user "${CREDS%%:*}" --password "${CREDS#*:}" \
          --index "$idx" --queries "$tdir/queries-recall.jsonl" --truth "$tdir/truth.jsonl" \
          --k "$k" --candidates "$cand" --limit "${RECALL_LIMIT:-2000}" --tag "$fid" \
          > "$out" 2> "$CAMP_DIR/logs/recall-$fid-k$k.log" 9>&-; then

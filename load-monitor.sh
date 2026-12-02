@@ -93,11 +93,35 @@ stop_sampler() { # <tag>，从不全局 pkill
   rm -f "$f"
   echo "monitor stopped: $tag"
 }
+reap_other_samplers() { # <保留的 tag>；被中断的 campaign 会把采样器留成永久负载
+  # 20261203 实测：三台虚机各留着一个跑了 14.9 天的 loop（mon-ez300-geo-snap-enc-…csv
+  # 7MB / 16.3 万行）。stop_sampler 是身份校验式的，pidfile 丢了就永远杀不掉它，
+  # 于是这些采样进程在此后每一场压测里持续加负载、持续写盘。
+  # 只按 pidfile 逐个处理，**不做全局 pkill**；CSV 保留（可能是别人要看的现场），
+  # 要连 CSV 一起清由调用方决定。MON_REAP_OTHERS=0 可整体关掉。
+  local keep="$1" f t
+  [ "${MON_REAP_OTHERS:-1}" = 1 ] || return 0
+  valid_tag "$keep" || return 0
+  for f in "$MON_DIR"/mon-*.pid; do
+    [ -e "$f" ] || continue
+    t=$(basename "$f"); t=${t#mon-}; t=${t%.pid}
+    [ "$t" = "$keep" ] && continue
+    if stop_sampler "$t" >/dev/null 2>&1; then
+      echo "reaped stale sampler: $t"
+    else
+      echo "回收失败（身份不符或杀不掉），保留 $t 供排查" >&2
+    fi
+  done
+  return 0
+}
+
 start_sampler() { # <tag>；不覆盖仍活跃的同 tag 文件
   local tag="$1" csv pid start i
   valid_tag "$tag" || return 1
   csv="$MON_DIR/mon-$tag.csv"
   exec 8> "$MON_DIR/mon-$tag.lock" || return 1
+  flock -n 8 || return 1
+  reap_other_samplers "$tag" || return 1
   flock -n 8 || return 1
   stop_sampler "$tag" || return 1
   [ ! -e "$csv" ] || { echo "拒绝覆盖监控: $csv" >&2; return 1; }
