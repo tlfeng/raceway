@@ -114,10 +114,13 @@ class TestDerivationParity(unittest.TestCase):
         # 这是文档化的分歧，其余 id 必须与 bash 逐项一致。
         # 注意 hv1024x-os-bbq / hv1024x-bbqdisk 是独立目录家族（后缀是名字的一部分），
         # 不在特例里，base_of 原样返回自身。
-        quant_ids = {'hv1024x-int8', 'hv1024x-bbq'} & set(self.ids)
+        # sift1m-bbq 与 hv1024x-bbq 同构：一份基座 + vector_index_type 参数档
+        quant_ids = {'hv1024x-int8', 'hv1024x-bbq', 'sift1m-bbq'} & set(self.ids)
         for i in self.ids:
             if i in quant_ids:
-                self.assertEqual('hv1024x', H.base_of(i), '量化族入库归一应为 hv1024x: %s' % i)
+                want = 'hv1024x' if i.startswith('hv1024x') else 'sift1m'
+                self.assertEqual(want, H.base_of(i),
+                                 '量化族入库归一应为 %s: %s' % (want, i))
                 continue
             self.assertEqual(b.get(i), H.base_of(i), 'base 不一致: %s' % i)
 
@@ -485,9 +488,13 @@ class TestTrackNameHelpText(unittest.TestCase):
 
     def test_canonical_codec_form_is_accepted(self):
         """canonical 形态（<赛道>-codec-<def|zstd|bc>[-sr]）是跑单个变体的正确写法。"""
+        # 只数 **codec 形态**（<base>-codec-<def|zstd|bc>[-sr]）。原先按 variant 计数，
+        # 而开关臂（geo-enc / geo-snap / geo-snap-enc）同样 variant=True，于是这个断言
+        # 变成「谁先把 SWITCH_ARMS 灌进目录」的顺序敏感题，而不是它名字说的 canonical
+        # 形态题。压缩维度用 compression 列判，语义正好。
         geo_family = sorted(n for n, v in C.TRACK_CATALOG.items()
-                            if v['base'] == 'geo' and v['variant'])
-        self.assertEqual(len(geo_family), 6, 'geo 族的 canonical 变体数不对')
+                            if v['base'] == 'geo' and v['compression'])
+        self.assertEqual(len(geo_family), 6, 'geo 族的 canonical 压缩变体数不对')
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             self._prepare(d)
             res = self._run_many(d, geo_family)
