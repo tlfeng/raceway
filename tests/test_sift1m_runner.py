@@ -574,6 +574,30 @@ class TestStaleInstallMarker(unittest.TestCase):
         self.assertNotIn('3.9.0', cleared, '被点名的节点应清掉')
         self.assertIn('3.9.0', untouched, '未列入 VM_IPS 的节点不该被清')
 
+    def test_sync_ip_never_preclaims_a_version(self):
+        """ip.txt 第 4 列 = "部署成功的版本"，写入权在 ibs deploy，不在编排预写。
+
+        预写的后果（第 6 场实测）：部署失败后列里留着目标版本 + 节点上 bin 已在 →
+        ensure_engine 判定已装直接返回 → try2/try3 跳过部署，重试全部原地撞墙。
+        """
+        script = ('IBS_ROOT="$PWD"; mkdir -p "$IBS_ROOT/configs"\n'
+                  'printf "%s" "$FIXTURE" > "$IBS_ROOT/configs/ip.txt"\n'
+                  'FULL_VER=3.9.0\nVM_NODES=()\nlog() { :; }\n'
+                  + 'VM_NODES_OS=(opensearch-0001 opensearch-0002 opensearch-0003)\n'
+                  + runner_function('ip_node_names_of')
+                  + runner_function('ibs_sync_ip')
+                  + 'ibs_sync_ip opensearch\n'
+                  'cat "$IBS_ROOT/configs/ip.txt"')
+        p = bash_run(script, env_extra={
+            'FIXTURE': ('10.0.0.1  10.0.0.1  esrally-easysearch\n'
+                        '10.10.10.224 10.10.10.224 elasticsearch-0001 9.5.6\n'
+                        '10.10.10.225 10.10.10.225 elasticsearch-0002 9.5.6\n')})
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        out = p.stdout
+        self.assertIn('9.5.6', out, '版本列被预写成目标版本 → 失败后 ensure_engine 会跳过重部署')
+        self.assertNotIn('opensearch-0001 3.9.0', out)
+        self.assertIn('opensearch-0001', out, '主机名对齐才是这个函数的本职（uninstall 按前缀解析角色节点）')
+
     def test_readiness_gates_invalidate_the_marker(self):
         """四个"装出来的东西不对"的卡点都必须作废标记 —— 漏一个就还有一类原地死循环。"""
         src = open(os.path.join(ROOT, 'run-bench.sh'), encoding='utf-8').read()

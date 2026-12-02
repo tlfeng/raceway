@@ -658,17 +658,22 @@ ibs_selfcheck() {
 }
 
 # ip.txt 对齐：集群行的第3列按引擎命名模板重写 + 第4列版本（集群卡点断言源；deploy 只回写版本列）
+# 切换引擎前把 col3 主机名对齐到目标命名模板（ops.clean/ops.status 按主机名前缀解析
+# 角色节点，沿用上家的名字会报「没有角色节点」）。**不碰 col4**：那一列按 ibs 的约定
+# 是"该节点实际部署成功的版本"，由 deploy 成功后回写、失败时显式不回写
+# （ops/deploy.py: 假版本会让重装被跳过）。这里预写目标版本正是 try2/try3 跳过部署、
+# 原地撞 CLUSTER-NOT-READY 的根因。
 ibs_sync_ip() { # <engine>
-  local eng="$1" f="$IBS_ROOT/configs/ip.txt" ver="$FULL_VER" row=0 i=0 host
+  local eng="$1" f="$IBS_ROOT/configs/ip.txt" row=0 i=0 host
   local -a names; names=($(ip_node_names_of "$eng"))
   while read -r _pub _priv host _v; do
     row=$((row+1))
     case "$host" in esrally-*) continue;; esac
     i=$((i+1))
-    awk -v r="$row" -v name="${names[$((i-1))]:-$host}" -v ver="$ver" 'NR==r{$3=name;$4=ver} {print}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+    awk -v r="$row" -v name="${names[$((i-1))]:-$host}" 'NR==r{$3=name} {print}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
     VM_NODES[$((i-1))]=${names[$((i-1))]:-$host}
   done < "$f"
-  log "  ip.txt 已对齐: $eng 命名模板 / $ver"
+  log "  ip.txt 已对齐: $eng 命名模板（版本列留给 deploy 成功后回写）"
 }
 
 ibs_deploy_engine() { # <engine>
