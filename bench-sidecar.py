@@ -352,6 +352,30 @@ def probe_json(text):
     return None
 
 
+# ---------- 业务索引体积：节点求和口径含系统索引，跨引擎不等价 ----------
+# 与 segments_open_nondot 同一笔账：段数早已按 open 且非 "." 修正，体积一直没修。
+# 探针缺席/不可解析一律返回 None —— 宁缺口径，不拿节点求和冒充索引口径。
+def index_size_stats(text):
+    """<index>/_stats/store,docs → {primary_store_bytes, total_store_bytes, docs, shards} | None"""
+    j = probe_json(text)
+    if not isinstance(j, dict) or not isinstance(j.get("indices"), dict):
+        return None
+    p = j["indices"].get("primaries") or {}
+    t = j["indices"].get("total") or {}
+    out = {}
+    if (p.get("store") or {}).get("size_in_bytes") is not None:
+        out["primary_store_bytes"] = p["store"]["size_in_bytes"]
+    if (t.get("store") or {}).get("size_in_bytes") is not None:
+        out["total_store_bytes"] = t["store"]["size_in_bytes"]
+    if (p.get("docs") or {}).get("count") is not None:
+        out["docs"] = p["docs"]["count"]
+    sh = j.get("_shards") or {}
+    if sh:
+        out["shards"] = {"total": num(sh.get("total")), "successful": num(sh.get("successful")),
+                         "failed": num(sh.get("failed"))}
+    return out or None
+
+
 def segments_open_nondot(stats_text, list_text):
     """(每索引段数 stats, _cat/indices 状态) → {count, per_index, excluded} | None
 
@@ -664,6 +688,9 @@ def main():
         # FINDING-ez-forcemerge-segment-count-20261113
         "segment_stats": segments_open_nondot(read(args.raw, "indices-segments.txt"),
                                               read(args.raw, "indices-list.txt")),
+        # 业务索引体积（主分片口径）：跨引擎比"索引多大"用它；cluster_extras 的
+        # store_size_bytes 是节点求和，分母里带着各自的系统索引
+        "index_size": index_size_stats(read(args.raw, "index-stats.txt")),
         "env": {
             "env_id": args.env_id,
             "host": {"hostname": host.get("hostname"), "cpu_model": host.get("cpu_model"),
@@ -673,6 +700,7 @@ def main():
         },
         "source": ["race.json(rally FileRaceStore)",
                    "_nodes/_all/jvm,os,process,settings", "_nodes/_all/stats/jvm,os,process,indices",
+                   "<index>/_stats/store,docs",
                    "_cat/indices?h=index,status", "_all/_stats/segments",
                    "pkg java -version", "procfs/lscpu/virsh", "track spec", "PACKAGES.txt"],
     }

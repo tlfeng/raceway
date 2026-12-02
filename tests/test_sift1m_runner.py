@@ -462,5 +462,65 @@ class TestApiCreds(unittest.TestCase):
         self.assertEqual(src.count('-u "$ADMIN_USER:$ADMIN_PW"'), 1,
                          '写死点数量变了：新增的管控取数要么用 api_creds，要么说明理由')
 
+
+class TestIndexSizeCaliber(unittest.TestCase):
+    """跨引擎比体积只能用业务索引自己的 _stats。
+
+    store_size_gb_post_merge 走的是节点 _nodes/stats 求和，分母里带着各引擎自带的系统
+    索引（EZ 的 .security、OS 的 searchguard、ES 的 .security/.async-search…），数量和
+    大小三家都不一样。段数当年已按 open_nondot 修正（FINDING-ez-forcemerge-segment-count
+    -20261113），体积是同一笔账 —— 首轮实测节点求和 606MB，业务索引实际更小。
+    """
+
+    def _sidecar(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            '_bs_probe', os.path.join(ROOT, 'bench-sidecar.py'))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    def test_probe_is_captured(self):
+        sidecar = runner_function('sidecar_capture')
+        self.assertIn('/_stats/store,docs', sidecar, 'sidecar 没采业务索引体积')
+        self.assertIn('index-stats.txt', sidecar)
+        self.assertIn('-u "$CREDS"', sidecar.splitlines()[
+            next(i for i, l in enumerate(sidecar.splitlines()) if 'index-stats.txt' in l) - 1],
+                      '业务体积探针必须走按引擎路由的凭证（OS 的凭证在 ibs env 里）')
+
+    def test_parser_rejects_non_stats_payloads(self):
+        m = self._sidecar()
+        good = json.dumps({'_shards': {'total': 3, 'successful': 3, 'failed': 0},
+                           'indices': {
+                               'primaries': {'store': {'size_in_bytes': 606000000},
+                                             'docs': {'count': 1000000}},
+                               'total': {'store': {'size_in_bytes': 606000000}}}})
+        self.assertEqual(m.index_size_stats(good)['primary_store_bytes'], 606000000)
+        self.assertEqual(m.index_size_stats(good)['docs'], 1000000)
+        for bad, why in ((None, '缺文件'), ('', '空文件'),
+                         ('curl: (7) Failed to connect', 'curl 报错文本'),
+                         (json.dumps({'error': {'type': 'index_not_found_exception'}}),
+                          '索引不存在'),
+                         (json.dumps({'error': 'Unauthorized'}), '401 空壳')):
+            self.assertIsNone(m.index_size_stats(bad), '不该产出数值: %s' % why)
+
+    def test_export_declares_both_new_columns(self):
+        """字段三处登记缺一不可：RACE_FIELDS 自检、模板 mapping、写入语句。
+
+        漏 RACE_FIELDS → 导出期"文档字段 ⊆ 模板声明"自检直接拒批；
+        漏 mapping → dynamic:strict 在 ES 侧整批拒收；
+        漏写入 → 列永远空，看板以为没测。
+        """
+        src = open(os.path.join(ROOT, 'bench-export.py'), encoding='utf-8').read()
+        for f in ('index_store_gb_post_merge', 'index_docs_post_merge'):
+            self.assertEqual(src.count(f), 3,
+                             '%s 应在 RACE_FIELDS/mapping/写入 三处各出现一次，实得 %d'
+                             % (f, src.count(f)))
+        self.assertIn('"index_store_gb_post_merge": {"type": "double"}', src)
+        self.assertIn('"index_docs_post_merge": {"type": "long"}', src)
+        self.assertIn('_side_idx_size = (side or {}).get("index_size")', src,
+                      '写入处没接 sidecar 的 index_size')
+
+
 if __name__ == '__main__':
     unittest.main()

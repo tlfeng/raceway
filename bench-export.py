@@ -229,7 +229,8 @@ RACE_FIELDS = frozenset((
     "corpus_docs", "corpus_name", "cluster_revision", "cluster_flavor",
     "rally_version",
     # 赛末快照（forcemerge 之后）+ 溯源
-    "store_size_gb_post_merge", "segments_post_merge", "segments_caliber_post_merge", "source",
+    "store_size_gb_post_merge", "segments_post_merge", "segments_caliber_post_merge",
+    "index_store_gb_post_merge", "index_docs_post_merge", "source",
     # 可信度：场次级汇总（任一行 false 则 false）。判断单行看 metric 上的 trusted。
     "trusted",
 ))
@@ -1777,6 +1778,7 @@ def _main():
         _cfg_cores = ut.get("cores") or srp.get("cores_declared")
         # 赛末体积：探针落的是 GiB，契约统一用 GB（×1.073741824）。
         _pm = (meta.get("post_merge", {}).get(real_fid or fid) or {})
+        _side_idx_size = (side or {}).get("index_size")
         _pm_store_gb = (round(_pm["store_gb"] * 1.073741824, 4)
                         if _pm.get("store_gb") is not None else None)
         seg_row = {"_index": "benchmark-result-race", "_id": seg_key, "race_id": seg_key,
@@ -1825,6 +1827,12 @@ def _main():
                    # 画时间序列会失真 —— 只用于报表读数，不做看板聚合。
                    # 单位换算：探针落的是 GiB，契约统一用 GB（×1.073741824）。
                    "store_size_gb_post_merge": _pm_store_gb,
+                   # sidecar 的 index_size 缺失（探针没落/被 401 吞）时这两列就是 None，
+                   # 不做节点口径回退 —— 两个口径混写一个字段比缺一列更坏
+                   "index_store_gb_post_merge": (
+                       round(_side_idx_size["primary_store_bytes"] / 1e9, 4)
+                       if (_side_idx_size or {}).get("primary_store_bytes") else None),
+                   "index_docs_post_merge": (_side_idx_size or {}).get("docs"),
                    "segments_post_merge": (meta.get("post_merge", {}).get(real_fid or fid) or {}).get("segments"),
                    # 段数口径标注：open_nondot（open 且非 "." 系统索引，干净口径）/ node_stats_all
                    # （老 campaign 无每索引探针的回退值，EZ 侧恒带系统索引碎片噪声）
@@ -2131,6 +2139,10 @@ def _main():
         "rally_version": {"type": "keyword"},
         # ---- 赛末快照 + 溯源 + 可信度 ----
         "store_size_gb_post_merge": {"type": "double"},
+        # 业务索引（主分片）口径的赛末体积：跨引擎比索引占用的唯一干净口径，
+        # 分母里不再有 .security / searchguard 这些引擎自带的系统索引
+        "index_store_gb_post_merge": {"type": "double"},
+        "index_docs_post_merge": {"type": "long"},
         "segments_post_merge": {"type": "integer"},
         "segments_caliber_post_merge": {"type": "keyword"},
         # source 是字符串数组（溯源路径），不是对象 → keyword（数组按多值索引），

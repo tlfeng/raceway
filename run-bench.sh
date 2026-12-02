@@ -1495,6 +1495,11 @@ sidecar_capture() { # <fid> <w|q> <tk> <rnd> <att> <track_dir> <track_params> [c
   # 实测生效的映射（dot_product / index_options.type —— 决定跑的是不是目标量化格式）
   [ -n "$sidx" ] && curl -sk -u "$CREDS" --max-time 25 \
     "https://${VM_IPS[0]}:$HTTP_PORT/$sidx/_mapping" > "$d/index-mapping.txt" 2>&1 || true
+  # 业务索引自己的体积/文档数：节点求和口径（store_size_gb_post_merge）混着系统索引，
+  # 三引擎的系统索引数量与大小都不同 → 跨引擎比体积不可用（段数已按 open_nondot 修过，
+  # 体积是同一笔账）。
+  [ -n "$sidx" ] && curl -sk -u "$CREDS" --max-time 25 \
+    "https://${VM_IPS[0]}:$HTTP_PORT/$sidx/_stats/store,docs" > "$d/index-stats.txt" 2>&1 || true
   python3 "$LIB_DIR/bench-sidecar.py" --raw "$d" --out "$CAMP_DIR/results/$fid-$ph-sidecar.json" \
     --campaign "$CAMP_ID" --fid "$fid" --phase "$ph" --race-id "$LAST_RACE_ID" \
     --car "$CAR_LABEL" --track "$tk" --challenge "$ch" --round "$rnd" --attempt "$att" \
