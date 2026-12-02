@@ -720,6 +720,46 @@ def parse_jdk_files(camp_dir):
     return out
 
 
+def _business_segments(fp_dir):
+    """fp 探针目录 → 赛道索引自己的主分片已提交段数 | None
+
+    数据源 = run-bench sidecar 抓的 index-segments.txt（`/<track index>/_segments`）。
+    字段名注意：_segments 用的是 num_committed_segments，num_segments 是 _stats 的叫法，
+    取错键会静默拿到 None 并回退到被系统索引污染的汇总口径。
+    """
+    p = os.path.join(fp_dir, "index-segments.txt")
+    if not os.path.isfile(p):
+        return None
+    try:
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            t = fh.read().strip()
+    except OSError:
+        return None
+    j = None
+    start = t.find("{")
+    if start >= 0:
+        try:
+            j = json.loads(t[start:])
+        except ValueError:
+            return None
+    if not isinstance(j, dict) or not isinstance(j.get("indices"), dict) or len(j["indices"]) != 1:
+        return None
+    body = list(j["indices"].values())[0] or {}
+    total, seen = 0, 0
+    for shards in (body.get("shards") or {}).values():
+        for sh in (shards or []):
+            if not (sh.get("routing") or {}).get("primary", True):
+                continue        # 副本段数与赛末 merge 无关
+            n = sh.get("num_committed_segments")
+            if not isinstance(n, int):
+                segs = sh.get("segments")
+                n = len(segs) if isinstance(segs, dict) else None
+            if isinstance(n, int):
+                total += n
+                seen += 1
+    return total if seen else None
+
+
 def _open_nondot_segments(fp_dir):
     """fp 探针目录 → open 且非 "." 系统索引的段数总和（FINDING-ez-forcemerge-segment-count-20261113）。
 
@@ -818,8 +858,13 @@ def load_campaign_meta(camp_dir):
         # 优先用同目录的每索引探针重算：只数 open 且非 "." 开头的业务索引；
         # 探针缺席（老 campaign）回退节点统计和，字段语义在口径说明里标注。
         _fpbase = os.path.dirname(p)
-        segs = _open_nondot_segments(_fpbase)
-        segments_caliber = "open_nondot" if segs is not None else "node_stats_all"
+        # 口径优先级：赛道索引自己 > open-非点号汇总（OS 有非点号系统索引，会虚高且逐场变）
+        # > 节点统计混合口径（老 campaign 只有这一路）
+        segs = _business_segments(_fpbase)
+        segments_caliber = "business_index" if segs is not None else None
+        if segs is None:
+            segs = _open_nondot_segments(_fpbase)
+            segments_caliber = "open_nondot" if segs is not None else "node_stats_all"
         if segs is None:
             segs = sum(((n.get("indices") or {}).get("segments") or {}).get("count", 0) for n in nd.values())
         m["post_merge"][fid] = {"store_gb": round(store / 2**30, 4) if store else None,
