@@ -609,5 +609,38 @@ class TestStaleInstallMarker(unittest.TestCase):
                           '%s 失败后没作废标记' % tag)
 
 
+class TestNodeReadiness(unittest.TestCase):
+    """rally 逐台试主机，集群级门放行不等于每台可用。
+
+    第 9 场 try1/try2 各 4-6 秒就 RACE-FAIL：wipe 完约 40 秒 ops.status gate 放行
+    （集群 health 已通），但 .224 仍在起。OS 对安全层未就绪的节点回 401（不是 503），
+    rally 在 es.info() 试到它就整场判 AuthenticationException 退出 —— 看着像密码错。
+    """
+
+    def src(self):
+        with open(os.path.join(ROOT, 'run-bench.sh'), encoding='utf-8') as f:
+            return f.read()
+
+    def test_gate_wired_before_race(self):
+        src = self.src()
+        self.assertIn('nodes_auth_ready "$eng"', src, '探活没接进 race 流程')
+        i = src.index('nodes_auth_ready "$eng"')
+        j = src.index('full race 开始（timeout', i)
+        self.assertLess(i, j, '探活排在 race 之后，拦不住 401')
+        seg = src[i:j]
+        self.assertIn('NODE-NOT-READY', seg, '拦下后要给可归因的判定，不能只失败')
+        self.assertIn('invalidate_install_marker', seg, '连不上就作废标记，别把假就绪留给下一趟')
+
+    def test_http_code_not_double_printed(self):
+        f = runner_function('nodes_auth_ready')
+        self.assertIn('2>/dev/null) || code=000', f,
+                      'curl 失败时状态码会串成 000000（真机验证时暴露过）')
+
+    def test_loop_covers_every_node(self):
+        f = runner_function('nodes_auth_ready')
+        self.assertIn('for ip in "${VM_IPS[@]}"', f,
+                      '只探一台会漏掉 rally 逐台试的其它节点')
+
+
 if __name__ == '__main__':
     unittest.main()

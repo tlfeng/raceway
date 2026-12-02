@@ -776,6 +776,33 @@ invalidate_install_marker() { # [engine]
   return 0
 }
 
+# 逐节点认证探活（race 前）。rally 的 info() 按主机列表逐台试，任何一台没就绪都会让
+# 整场在几秒内以 AuthenticationException(401) 收场 —— OS 对安全层未就绪的节点回的是
+# 401 而非 503，从错误上完全看不出是"起晚了"。集群级 ops.status gate 放行不代表每台可用。
+nodes_auth_ready() { # [engine] → 0 全部就绪；1 超时（打印是哪几台、什么状态码）
+  local eng="${1:-$ENGINE_NAME}" CREDS ip code bad t0 waited
+  CREDS=$(api_creds "$eng")
+  t0=$SECONDS
+  while [ $((SECONDS - t0)) -lt "${NODE_READY_SEC:-120}" ]; do
+    bad=""
+    for ip in "${VM_IPS[@]}"; do
+      # curl 连不上时自己就写 000 并非零退出：再 || echo 000 会串成 000000
+      code=$(curl -sk -u "$CREDS" -o /dev/null -w '%{http_code}' --max-time 8 \
+        "https://${ip}:${HTTP_PORT:-9200}/" 2>/dev/null) || code=000
+      case "$code" in 2*) ;; *) bad="$bad $ip(HTTP$code)";; esac
+    done
+    if [ -z "$bad" ]; then
+      waited=$((SECONDS - t0))
+      [ $waited -gt 5 ] && log "  逐节点探活补齐（多等 ${waited}s）"
+      return 0
+    fi
+    log "  节点未就绪:$bad —— 等它接活（rally 试到未就绪节点会直接判 401）"
+    sleep 10
+  done
+  log "  节点探活超时:$bad"
+  return 1
+}
+
 # 确保引擎已安装且 build 正确。以 ip.txt 第4列完整 build 号为部署状态单一事实来源
 # （REST 只报 version core，无法区分 build 号 → live 探测对 build 差异必然漏判）。
 ensure_engine() { # <engine>
@@ -1836,6 +1863,13 @@ if "READY" not in d: sys.exit(1)' > "$CAMP_DIR/logs/enc-gate-$fid.out" 2>&1; the
     monitor_stop "$fid-wq" || true
     echo "| $fid | ENV-FAIL | precheck=$PCTAG | - |" >> "$RACES"
     PROGSTEP "[$seq] $fid ENV-FAIL（监控未在全部节点启动）"; return 1
+  fi
+  # race 前的最后一道门：逐节点确认可认证访问。放在这里而不是并进 ops.status gate，
+  # 是因为要验的是 rally 实际会逐台打到的那个接口，且失败要能点名是哪台。
+  if ! nodes_auth_ready "$eng"; then
+    echo "| $fid | NODE-NOT-READY | precheck=$PCTAG | - |" >> "$RACES"
+    PROGSTEP "[$seq] $fid NODE-NOT-READY（有节点未接活，见上一行 IP 与状态码）"
+    invalidate_install_marker "$eng"; return 1
   fi
   PROGSTEP "[$seq] $fid full race 开始（timeout ${TMO}s）"
   local rc=0
