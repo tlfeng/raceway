@@ -1,0 +1,50 @@
+赛道: sift1m
+基础赛道: sift1m（独立基座，不是 hv1024x 的变体）
+
+口径
+  语料   ann-benchmarks SIFT1M（sift-128-euclidean.hdf5，train 1M × 128 float32）
+         已由 /testing/hnsw-bench/sift1m-release-performance-tool/generate_assets.py 转成
+         esrally action-and-meta-data 格式：documents-1m.json（2,000,000 行，653,818,728 B，
+         sha256 086ec3adb6e08a0fcad60e6053c9d2a93700b8aa1e9859b76e7e9d4aab329e83）
+         语料行自带 action 元数据（_index=sift-release-1m、_id=0..999999）→ **索引名不可改**，
+         改了 bulk 会写进自动创建的同名新索引，赛道 create-index 的映射就成了空壳。
+  映射   dense_vector 128 维、element_type=float、similarity=l2_norm、_source 关闭
+         index_options: hnsw m=16 ef_construction=100（vector_index_type / vector_m /
+         vector_ef_construction 可调；量化臂若要跑，需先在 run-bench 的 case 与
+         vm-bench-lib 的 track_dir 里注册目录归属，参考 hv1024x 族）
+  分片   number_of_shards 默认 3、0 副本（与 hv1024x / geonames 同口径，SHARDS/REPLICAS 旋钮传参）
+  写段   bulk 500 × 8 客户端，warmup 40s → refresh → force-merge 到每分片 1 段 →
+         wait-until-merges-finish → wait-for-single-segment（expected_segments=3）
+  查段   knn-search-10-100（k=10 num_candidates=100）与 knn-search-100-1000（k=100 c=1000），
+         各 warmup 100 / iterations 1000，单客户端（任务名与 bench-export 的
+         RECALL_TASK_BY_K 对齐，别改名）
+  查询集 /testing/hnsw-bench/sift1m-release-performance-assets/track-query/queries.json
+         10,000 条 × 128 维（hdf5 test 集原样导出，每行一个裸数组）
+
+与 183 上那份 release 性能测试资产的差异
+  ① 原来 write / query 是两个独立 track 目录，这里合并成 raceway 形态（一份 track.json +
+     write-only/query-only，跑前由 derive_full_challenge 拼 full.json）；
+  ② 分片 1 → 3；③ 查询任务由 time-period 60s × {1,8} 客户端改为 iterations 口径，与 hv1024x 可比。
+
+recall
+  未接 raceway 的 recall 探针（hv-recall-self.py 写死 field=emb + docid 取值，本赛道是
+  field=vector 且 _source 关闭）。hdf5 的 neighbors[10000][100] 就是精确真值，
+  要接的话按 _id 比对即可，另写探针。
+
+写段预热口径（重要）
+  实测 ez3100 / 3 节点 / heap 16g / bulk 500 × 8 客户端：1M × 128 维全量写入只花
+  **30.5s ≈ 32.7k docs/s**（128 维比 1024 维轻一个量级，hv1024x 同口径要 113s）。
+  所以 bulk_warmup 默认取 **10s**，不是基座的 40s：40s 会把整个写段盖进预热窗口，
+  race.json 的 index-append 吞吐为 null → 全场判 METRIC-NULL-FAIL
+  （20261202 两次踩坑：全量 30.5s < 40s；SIFT_PCT=2 时 1.7s < 3s）。
+  race.json 的 op_metrics.duration 单位是**毫秒**，别按秒读。
+
+缩量冒烟（SIFT_PCT）
+  SIFT_PCT<100 时 vm-bench-lib 联动压小写段预热（SIFT_BULK_WARMUP，默认 1s）。
+  缩量场只验接线，数字不进结论；要冒烟又想要能看的写吞吐，用 SIFT_PCT>=10。
+
+校验（2026-12-02）
+  index.json 的 default('hnsw') 曾被 ssh 外层引号吃掉成 default(hnsw) → 渲染出
+  index_options.type=\"\"（静默跑成非预期映射）。定版后必须用 runner 的真实
+  track_params 渲染一遍 index.json 复核 —— info / derive 都不会替你发现这件事。
+  esrally-work info --offline --track-path=<本目录> --challenge=full → SUCCESS，11 个任务

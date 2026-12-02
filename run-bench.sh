@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
 # run-bench.sh —— 性能编排（配置 × 赛道 × 轮次，在压测机上运行；单入口，esrally 风格）
-#   ./run-bench.sh <geo|geo-enc|geo-snap|geo-snap-enc|geo-lite|geo-lite-enc|geo-write|geo-write-enc|gdef|gzstd|gbc|<赛道>-codec-<def|zstd|bc>[-sr]|hnsw|hv1024|nested|hv1024x|hv1024x-int8|hv1024x-bbq|hv1024x-codec-zstd-sr|hv1024x-bbqdisk|hv1024x-os|hv1024x-os-bbq|hv1024x-os-disk|upsert|codec|both|all|ds|ds-<档名>|list> [rounds=3] [配置文件]
+#   ./run-bench.sh <geo|geo-enc|geo-snap|geo-snap-enc|geo-lite|geo-lite-enc|geo-write|geo-write-enc|gdef|gzstd|gbc|<赛道>-codec-<def|zstd|bc>[-sr]|hnsw|hv1024|nested|hv1024x|hv1024x-int8|hv1024x-bbq|hv1024x-codec-zstd-sr|hv1024x-bbqdisk|hv1024x-os|hv1024x-os-bbq|hv1024x-os-disk|sift1m|upsert|codec|both|all|ds|ds-<档名>|list> [rounds=3] [配置文件]
 #   ./run-bench.sh list                          # 列可用赛道/配置模板/近期 campaign
 #   ./run-bench.sh --help                        # 用法页（赛道、三种编排、前置条件）
 #
@@ -53,7 +53,7 @@ declare -F track_params >/dev/null 2>&1 \
 
 # 赛道/模式名单：用法提示、参数校验、文件头注释三处共用这一份（WHAT_ARGS）。
 # 收敛成一份后，文案与实际 case 的漂移由 tests/test_codec_variants.py 挡住。
-WHAT_ARGS='geo|geo-enc|geo-snap|geo-snap-enc|geo-lite|geo-lite-enc|geo-write|geo-write-enc|gdef|gzstd|gbc|<赛道>-codec-<def|zstd|bc>[-sr]|hnsw|hv1024|nested|hv1024x|hv1024x-int8|hv1024x-bbq|hv1024x-codec-zstd-sr|hv1024x-bbqdisk|hv1024x-os|hv1024x-os-bbq|hv1024x-os-disk|upsert|codec|both|all|ds|ds-<档名>|list'
+WHAT_ARGS='geo|geo-enc|geo-snap|geo-snap-enc|geo-lite|geo-lite-enc|geo-write|geo-write-enc|gdef|gzstd|gbc|<赛道>-codec-<def|zstd|bc>[-sr]|hnsw|hv1024|nested|hv1024x|hv1024x-int8|hv1024x-bbq|hv1024x-codec-zstd-sr|hv1024x-bbqdisk|hv1024x-os|hv1024x-os-bbq|hv1024x-os-disk|sift1m|upsert|codec|both|all|ds|ds-<档名>|list'
 
 # 用法页：./run-bench.sh --help —— 压测机是纯命令行环境，参数、赛道清单、前置条件、
 # 产物在哪全在这一页里，不用去翻源码。
@@ -95,6 +95,7 @@ raceway · 压测编排入口（用法页）
   hv1024x-os-disk        1024 维 OpenSearch · on_disk(faiss ivf) tracks/hv1024x-os-disk
   hv1024x-codec-zstd-sr  1024 维四臂 · ZSTD+复用源    同上（index_codec=ZSTD + source_reuse）仅 Easysearch
   hv1024x-bbqdisk        1024 维 ES 8.x · BBQ+磁盘化  tracks/hv1024x-bbqdisk（bbq_disk index_options）
+  sift1m                 128 维 SIFT 100 万向量      tracks/sift1m（ann-benchmarks 语料；SIFT_PCT 缩量）
   upsert / geonames-upsert  geonames upsert/update 对比  tracks/geonames-upsert（doc_as_upsert 三段流）
   <赛道>-codec-<def|zstd|bc>[-sr]                    压缩变体（走 --track-params，不另存目录）
   gdef / gzstd / gbc      上面几个压缩变体的历史别名
@@ -125,14 +126,14 @@ suggest_track() { # <错的名字> → 猜一个 id（空 = 猜不出来）
   local w="$1" c
   for c in hv1024x-codec-zstd-sr hv1024x-int8 hv1024x-bbq hv1024x-bbqdisk \
            hv1024x-os-bbq hv1024x-os-disk hv1024x-os hv1024x hv1024 geonames-upsert \
-           hnsw nested geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc codec both all ds list gdef gzstd gbc; do
+           hnsw nested geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc sift1m codec both all ds list gdef gzstd gbc; do
     [ "$w" = "$c" ] && { printf '%s' "$c"; return 0; }
   done
   for c in hv1024x-codec-zstd-sr geo-codec-zstd-sr geo-codec-def-sr geo-codec-bc-sr \
            geo-codec-zstd geo-codec-def geo-codec-bc \
            geo-snap-enc geo-snap geo-enc \
            hv1024x-os-bbq hv1024x-os-disk hv1024x-os hv1024x-bbqdisk \
-           hv1024x-int8 hv1024x-bbq hv1024x hv1024 geonames-upsert hnsw nested geo codec both all ds; do
+           hv1024x-int8 hv1024x-bbq hv1024x hv1024 geonames-upsert hnsw nested geo sift1m codec both all ds; do
     case "$w" in *"$c"*) printf '%s' "$c"; return 0;; esac
   done
   return 0
@@ -234,7 +235,7 @@ else
 fi
 
 if [ "$WHAT" = list ]; then
-  echo "可用赛道: geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc gdef gzstd gbc hnsw hv1024 nested hv1024x hv1024x-int8 hv1024x-bbq hv1024x-codec-zstd-sr hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk geonames-upsert codec both all ds"
+  echo "可用赛道: geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc gdef gzstd gbc hnsw hv1024 nested hv1024x hv1024x-int8 hv1024x-bbq hv1024x-codec-zstd-sr hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk sift1m geonames-upsert codec both all ds"
   echo "  单跑某个压缩变体：<赛道>-codec-<def|zstd|bc>[-sr]（如 geo-codec-zstd-sr、geo-codec-bc）"
   echo
   echo "赛道 → 定义目录 → 现在能不能跑："
@@ -273,6 +274,10 @@ case "$WHAT" in
            # ⚠ 这里用**白名单**而不是 hv1024x* 前缀匹配：前缀匹配会把拼错的
            # "hv1024x-int88" 当成合法赛道，一路走到 rally 才炸（报错跟"名字打错"毫无关系）。
            # 压缩臂（hv1024x-codec-*）由上面的 *-codec-* 分支接住。
+  sift1m) TRACKS=(sift1m);;
+           # SIFT 1M × 128 维（l2_norm、_source 关闭）：语料与查询集是压测机上的
+           # ann-benchmarks 资产（SIFT_CORPUS / SIFT_QUERIES 旋钮），索引名钉在
+           # sift-release-1m（语料 action 行写死 _index）→ 见 tracks/sift1m/VARIANT.txt。
   upsert|geonames-upsert) TRACKS=(geonames-upsert);;
            # geonames upsert/update 对比赛道（raceway 定制，见 /testing/upsert-bench/）
   nested) TRACKS=(nested);;
@@ -886,6 +891,13 @@ prepare_track_corpus() { # <赛道目录>
         [ -n "${HV_CORPUS:-}" ] && [ -f "${HV_CORPUS}" ] \
           || die "$(basename "$d"): 需要 HV_CORPUS=1M×1024 维语料 JSON 路径"
         link_corpus "$d" "$f" "$HV_CORPUS";;
+
+      documents-1m.json)
+        # sift1m：SIFT1M 转出语料（1M×128，2,000,000 行 action+meta，含 sha256 血统见
+        # tracks/sift1m/VARIANT.txt）。默认路径就在压测机本地，换机器用 SIFT_CORPUS 指。
+        local sics="${SIFT_CORPUS:-/testing/hnsw-bench/sift1m-release-performance-assets/track-write/documents-1m.json}"
+        [ -f "$sics" ] || die "$(basename "$d"): SIFT 语料不存在: $sics（可设 SIFT_CORPUS）"
+        link_corpus "$d" "$f" "$sics";;
       documents.json.bz2)
         link_corpus "$d" "$f" "$HOME/.rally/benchmarks/data/nested/documents.json.bz2";;
       documents-2.json.bz2)
@@ -903,7 +915,13 @@ prepare_queries() { # <赛道目录>
   local d="$1" n=2000
   local q="$d/queries.json"
   grep -q 'queries.json' "$d/track.py" 2>/dev/null || return 0
-  if [ ! -s "$q" ]; then
+  if [ ! -s "$q" ] && [ "$(basename "$d")" = sift1m ]; then
+    # sift1m 查询集 = hdf5 test 集原样导出（10,000 条 × 128 维），不在 git 里 → 软链回来
+    local siq="${SIFT_QUERIES:-/testing/hnsw-bench/sift1m-release-performance-assets/track-query/queries.json}"
+    [ -f "$siq" ] || die "sift1m: SIFT 查询集不存在: $siq（可设 SIFT_QUERIES）"
+    ln -sf "$siq" "$q"
+    log "  查询集已链接: $q"
+  elif [ ! -s "$q" ]; then
     [ -n "${HV_QUERIES_BZ2:-}" ] && [ -f "${HV_QUERIES_BZ2}" ] \
       || die "$(basename "$d"): 缺 queries.json，且未设 HV_QUERIES_BZ2=官方 queries.json.bz2 路径"
     python3 - "$HV_QUERIES_BZ2" "$q" "$n" <<'PY' || die "$(basename "$d"): 查询集生成失败"
@@ -923,6 +941,7 @@ PY
   # hnsw 的 queries.json 是随语料自带的 96 维查询集（prepare_hnsw 已保证在位），不适用这个断言。
   case "$(basename "$d")" in
     hv1024*) [ "$qd" = "1024" ] || die "$(basename "$d"): 查询向量维度 $qd ≠ 1024";;
+    sift1m) [ "$qd" = "128" ] || die "sift1m: 查询向量维度 $qd ≠ 128";;
   esac
 }
 
@@ -1024,11 +1043,12 @@ track_tmo_w() { local b; b=$(track_base "$1"); case "$b" in
   hnsw) echo "$TIMEOUT_HNSW_W";;
   hv1024) echo "$TIMEOUT_HV1024_W";;
   hv1024x*) echo "$TIMEOUT_HV1024_W";;
+  sift1m) echo "${TIMEOUT_SIFT_W:-1800}";;
   nested) echo "$TIMEOUT_NESTED_W";;
   ds-*) local dm; dm=$(track_dims "$1") || { echo "$TIMEOUT_DS_W"; return; }
         if [ "$dm" -ge 1536 ]; then echo "$TIMEOUT_DS_W_HI"; else echo "$TIMEOUT_DS_W"; fi;;
  esac; }
-track_tmo_q() { local b; b=$(track_base "$1"); case "$b" in geonames-upsert) echo "${TIMEOUT_UPSERT_Q:-$TIMEOUT_GEO_Q}";; geo) echo "$TIMEOUT_GEO_Q";; hnsw) echo "$TIMEOUT_HNSW_Q";; hv1024|hv1024x*) echo "$TIMEOUT_HV1024_Q";; nested) echo "$TIMEOUT_NESTED_Q";; ds-*) echo "$TIMEOUT_DS_Q";; esac; }
+track_tmo_q() { local b; b=$(track_base "$1"); case "$b" in geonames-upsert) echo "${TIMEOUT_UPSERT_Q:-$TIMEOUT_GEO_Q}";; geo) echo "$TIMEOUT_GEO_Q";; hnsw) echo "$TIMEOUT_HNSW_Q";; hv1024|hv1024x*) echo "$TIMEOUT_HV1024_Q";; sift1m) echo "${TIMEOUT_SIFT_Q:-1200}";; nested) echo "$TIMEOUT_NESTED_Q";; ds-*) echo "$TIMEOUT_DS_Q";; esac; }
 
 # 监控生命周期 ssh 重试：重 IO 场次收尾瞬间虚机 sshd 接受连接可超 8s（ConnectTimeout=8），
 # 单发失败即 ENV-FAIL 会把干净测量整场作废（jdk3c 20261113 夜 4 槽位实锤：ES bbqdisk/bbq r1/r3）。
@@ -1745,6 +1765,11 @@ if "READY" not in d: sys.exit(1)' > "$CAMP_DIR/logs/enc-gate-$fid.out" 2>&1; the
     --user-tags="campaign:$CAMP_ID,engine:$eng,engine_ver:$FULL_VER,car:$CAR_LABEL,track:$tk,round:$rnd,nnodes:$NNODES,heap:$HEAP,jdk:$CAR_LABEL${ctag}${cdc}" \
     --report-format=markdown --report-file="$rep" > "$rlog" 2>&1 9>&- || rc=$?
   [ $rc -ne 0 ] && PROGSTEP "[$seq] $fid full race FAILED rc=$rc（尾部: $(tail -2 "$rlog" | head -1)）"
+  # race 失败（含 timeout 击杀）时清掉残留的 rally 主/驱动进程：timeout 只能杀到
+  # RALLY 包装脚本的直接子进程，python 主进程与 loadgen worker 会存活下来继续发压 ——
+  # 不清就会让下一次尝试撞 rally 单实例锁（rc=64）或被静默卡点（残留发压拉高 load1）拦截。
+  # 仅在失败路径清理，正常结束的 race 自行退出、不受影响。
+  [ $rc -ne 0 ] && pkill -9 -f "bin/esrally race" 2>/dev/null
   capture_race_json "$fid" wq "$rlog"
   sidecar_capture "$fid" wq "$tk" "$rnd" "$att" "$track" "$tp" "$ch"
   monitor_stop "$fid-wq"

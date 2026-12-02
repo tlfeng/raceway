@@ -1,0 +1,26 @@
+{
+  "settings": {
+    "index": {
+      "number_of_shards": {{ number_of_shards | default(3) }},
+      "number_of_replicas": {{ number_of_replicas | default(0) }}
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "_source": { "enabled": false },
+    "properties": {
+      "vector": {
+        "type": "dense_vector",
+        "element_type": "float",
+        "dims": 128,
+        "index": true,
+        "similarity": "l2_norm",
+        "index_options": {
+          "type": "{{ vector_index_type | default('hnsw') }}",
+          "m": {{ vector_m | default(16) }},
+          "ef_construction": {{ vector_ef_construction | default(100) }}
+        }
+      }
+    }
+  }
+}

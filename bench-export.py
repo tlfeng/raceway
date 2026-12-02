@@ -52,7 +52,7 @@ DOCS = {"track": 11396503, "hnsw2m-2m-s3": 2000000, "nested-s3": 11203029,
         "hv1024x": 1000000, "hv1024x-int8": 1000000, "hv1024x-bbq": 1000000,
         "hv1024x-bbqdisk": 1000000,
         "hv1024x-os": 1000000, "hv1024x-os-bbq": 1000000, "hv1024x-os-disk": 1000000,
-        "geonames-upsert": 11396503}
+        "geonames-upsert": 11396503, "sift1m": 1000000}
 # 语料名登记表（rally track 字段原值 → corpus_name），与 DOCS 并排用于 sidecar 缺席时兜底。
 # track ↔ corpus 严格 1:1（rally track 定义自带 corpora）；hvtp200k 一次性批次不登记不臆造。
 CORPUS_NAME = {"track": "geonames", "nested": "nested", "nested-s3": "nested",
@@ -72,7 +72,7 @@ CORPUS_NAME = {"track": "geonames", "nested": "nested", "nested-s3": "nested",
                "hv1024x-bbq": "dense-vector-1024", "hv1024x-bbqdisk": "dense-vector-1024",
                "hv1024x-os": "dense-vector-1024", "hv1024x-os-bbq": "dense-vector-1024",
                "hv1024x-os-disk": "dense-vector-1024",
-               "geonames-upsert": "geonames"}
+               "geonames-upsert": "geonames", "sift1m": "sift-1m"}
 TRACK_NAME = {"track": "geo", "hnsw2m-2m-s3": "hnsw", "nested-s3": "nested", "hv1024-s3": "hv1024"}
 
 
@@ -117,7 +117,7 @@ CANON_UNITS = ("s", "ms", "ops/s", "docs/s", "pages/s", "MB/s", "GB", "MB", "byt
 CANON_CHALLENGE = ("write-only", "query-only", "index-only", "full", "nested-search-challenge")
 # codec 归一后的封闭词表
 CANON_CODEC = ("default", "zstd", "best_compression")
-# 规范赛道名封闭词表（19 个）。归一后命中不了登记表的场次**不写库**：
+# 规范赛道名封闭词表（20 个）。归一后命中不了登记表的场次**不写库**：
 # 归一不出来说明这一场的赛道身份不可信（实测：fid 形态脏、user_tags.track 是解析器
 # 写坏的字面量），留着它只会把看板的分线带偏 —— 挡住比带偏强。
 #
@@ -138,7 +138,7 @@ CANON_TRACK = ("geonames", "hnsw", "nested", "hv1024", "hv1024x", "hv1024x-bbqdi
                "hv1024x-os", "hv1024x-os-bbq", "hv1024x-os-disk", "geonames-upsert",
                "hvtp200k-2s", "hvtp200k-3s",
                "ds-j512", "ds-j768", "ds-j1024", "ds-j1536", "ds-j2048",
-               "ds-g960", "ds-g1920")
+               "ds-g960", "ds-g1920", "sift1m")
 CANON_LATENCY_MODE = ("open_loop", "closed_loop", "unknown")
 # ---------------------------------------------------------------------------
 # benchmark-result-metric 的字段白名单（方案 §1 修订「物化只给看板真正查得到的字段」+ §3.3）

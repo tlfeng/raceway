@@ -33,6 +33,8 @@ git 里是什么，跑的就是什么。回答一个问题：**跑结果用的�
 | `hv1024/` | ✅ 定义齐；起跑前补 `queries.json`（`bzcat $HV_QUERIES_BZ2 \| head -2000`）与语料软链 `ln -sfn $HV_CORPUS documents-1024.json`（1M×1024 维，22 739 096 214 字节，断言在 track.json） | m=32/efC=100；`_source` **整个关掉**（`enabled: false`） |
 | `hv1024x/` | ✅ 完整（四臂收成一份定义 + params） | 1024 维量化/压缩四臂：**一份基座定义**，各臂差异只由两个参数维度表达 —— 量化档 `vector_index_type=int8_hnsw\|bbq_hnsw`（`index_options.type`）、压缩档 `index_codec=ZSTD + source_reuse=true`（settings，**仅 Easysearch**）。量化/压缩两侧通用性：int8/bbq 两侧通用（ES 8.19.23 与 ez 都能建），ZSTD+sr 仅 ez。`create-only` 建索引探针随基座保留。索引名 `vectors`，语料同 hv1024（VARIANT.txt 记台账）；`queries-recall.jsonl`/`truth.jsonl` 为 recall 探针数据，不进 git。结论：`REPORT-hvbbq-1024维量化压缩对比-20261104.md` |
 
+| `sift1m/` | ✅ 完整（20261202 新增，已跑通 VALID 单场） | SIFT-1M 128 维 float、`l2_norm`、`_source` 关闭；索引名钉在 `sift-release-1m`（语料 action 行写死 `_index`，改名会让 bulk 写进自动创建的新索引）。**一份基座定义**：量化档 `vector_index_type`、分片 `number_of_shards`、缩量 `ingest_percentage` 全走 params；写段预热默认 **10s**（1M 全量写实测约 30s，沿用 hv1024x 的 40s 会把写段整段盖进预热 → 吞吐 null）。语料与查询集不进 git（`SIFT_CORPUS` / `SIFT_QUERIES` 指向压测机上的 ann-benchmarks 转出资产），血统与 sha256 见 `tracks/sift1m/VARIANT.txt`；recall 未接（hdf5 自带精确真值，需另写按 `_id` 比对的探针）。闸门 `tests/test_sift1m_runner.py` |
+
 | `ds-j{512,768,1024,1536,2048}`、`ds-g{960,1920}` | ✅ 完整（20261112 自压测机回灌定版；与部署机逐字节比对一致，`esrally info` 七个全过） | dimsweep 语料不进 git（部署机 `$ROOT/corpora-ds/` 与软链）；起跑时由 run-bench 修链 + 自检（维度/条数/字节/查询维数） |
 | `hnsw/` | ✅ 完整（20261112 自压测机回灌定版：原 `hnsw2m-2m-s3` 现生成流程退役，分片 params 化默认 3，`index_codec`/`source_reuse`/`encrypted_store` 条件块在位 → `hnsw-codec-*` 变体可用） | 96 维 200 万向量，`dynamic: strict`；语料/查询集不进 git（`TRACK_HNSW_BASE` 指向二者所在目录，起跑时软链） |
 | `hvtp200k-2s/3s` | 🗑 一次性，不回灌（需要时分片走 params） | |

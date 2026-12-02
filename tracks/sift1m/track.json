@@ -1,0 +1,16 @@
+{% import "rally.helpers" as rally with context %}
+{
+  "version": 2,
+  "description": "SIFT-1M (128-dim float, l2_norm) HNSW benchmark, 1M docs, separated write/query with segment gate",
+  "indices": [ { "name": "sift-release-1m", "body": "index.json" } ],
+  "corpora": [
+    { "name": "sift-1m",
+      "documents": [
+        { "source-file": "documents-1m.json", "document-count": 1000000,
+          "uncompressed-bytes": 653818728,
+          "includes-action-and-meta-data": true }
+      ] }
+  ],
+  "operations": [ {{ rally.collect(parts="operations/*.json") }} ],
+  "challenges": [ {{ rally.collect(parts="challenges/*.json") }} ]
+}

@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""sift1m 赛道（SIFT-1M · 128 维 · l2_norm）的 runner 接入回归闸门
+
+新赛道进 raceway 不只要"目录在位"，六件事缺一条就白烧一场或静默错口径
+（20261202 首次接入时 1-4 里踩中三条）：
+
+  1. run-bench 的 WHAT_ARGS / case / --help / 可用性表都收 sift1m
+  2. track_index 认 sift-release-1m —— 语料 action 行写死了 `_index`，落到默认的
+     "vectors" 时 sidecar 的 _settings/_segments/_mapping/store_size 全部打空，
+     体积与段数结论静默丢失
+  3. track_tmo_w / track_tmo_q 有分支 —— 没有就两者求和为 0，rally 被 timeout 秒杀
+  4. track_params 传分片口径（index.json 是 Jinja 模板），并把 SIFT_PCT 缩量与
+     bulk_warmup 绑在一起：SIFT 1M 全量写实测只花 ~30s，沿用 hv1024x 的 40s 预热
+     会把整个写段盖进窗口 → index-append 吞吐 null → 全场 METRIC-NULL-FAIL
+  5. index.json 要能被**真 Jinja2** 渲染成合法 JSON，且基线臂（不传
+     vector_index_type）渲染出 hnsw：写成 `default(hnsw)`（丢引号）时 esrally info /
+     derive_full_challenge / audit_track_settings 三条路都不报错，只静默建出
+     index_options.type="" —— 这条只能靠渲染断言拦住
+  6. track.json 的语料声明（文件名 / 条数 / action-and-meta-data / 索引名）与
+     VARIANT.txt 记的血统一致
+
+跑法：python3 -m unittest tests.test_sift1m_runner -v
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TRACK = os.path.join(ROOT, 'tracks', 'sift1m')
+INDEX_NAME = 'sift-release-1m'          # 语料 action 行写死，不是可商定的命名
+
+try:
+    import jinja2
+except ImportError:                     # 没装就 skip，不当失败（与 geonames 渲染闸门同策）
+    jinja2 = None
+
+
+def bash_run(script, env_extra=None):
+    """在临时目录跑一段 bash（空 vm-bench.env，不依赖现场配置）。"""
+    with tempfile.TemporaryDirectory() as d:
+        shutil.copy(os.path.join(ROOT, 'vm-bench-lib.sh'), d)
+        with open(os.path.join(d, 'vm-bench.env'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('ROOT=%s\n' % ROOT)
+        env = dict(os.environ)
+        env.update(env_extra or {})
+        sp = os.path.join(d, '_probe.sh')
+        with open(sp, 'w', encoding='utf-8', newline='\n') as f:
+            f.write("cd '%s' || exit 9\nsource ./vm-bench-lib.sh || exit 8\n%s" % (d, script))
+        return subprocess.run(['bash', sp], capture_output=True, text=True, env=env, timeout=30)
+
+
+def runner_function(name):
+    """从 run-bench.sh 抽一个函数全文（超时函数只活在那份文件里）。
+
+    这些赛道函数以 `esac; }` 收尾（缩进，不是行首 `}`），两种收法都认。
+    """
+    text = open(os.path.join(ROOT, 'run-bench.sh'), encoding='utf-8').read()
+    m = re.search(r'^' + re.escape(name) + r'\(\).*?(?:^\}|esac; \})\n', text, re.M | re.S)
+    if not m:
+        raise AssertionError('run-bench.sh 缺函数: %s' % name)
+    return m.group(0)
+
+
+def render(path, params):
+    with open(path, encoding='utf-8') as f:
+        src = f.read()
+    env = jinja2.Environment(undefined=jinja2.Undefined)
+    return json.loads(env.from_string(src).render(**params))
+
+
+class TestRunnerWiring(unittest.TestCase):
+
+    def setUp(self):
+        self.src = open(os.path.join(ROOT, 'run-bench.sh'), encoding='utf-8').read()
+        self.lib = open(os.path.join(ROOT, 'vm-bench-lib.sh'), encoding='utf-8').read()
+
+    def test_what_args_and_case_accept_sift1m(self):
+        self.assertIn('sift1m', self.src.split('WHAT_ARGS=')[1].split('\n')[0],
+                      'WHAT_ARGS 没收 sift1m')
+        m = re.search(r'^  sift1m\) TRACKS=\(sift1m\);;$', self.src, re.M)
+        self.assertIsNotNone(m, 'case 缺 sift1m 分支（会被当成打错的名字拒掉）')
+
+    def test_file_header_usage_lists_sift1m(self):
+        """文件头注释与 WHAT_ARGS 同一份承诺（test_codec_variants 也按这条比）。"""
+        header = self.src.splitlines()[3]
+        self.assertIn('sift1m', header, '文件头用法行漏了 sift1m')
+
+    def test_help_and_list_mention_sift1m(self):
+        self.assertIn('sift1m', self.src, '--help 赛道表里看不见 sift1m')
+        menu = re.search(r'echo "可用赛道: ([^"]+)"', self.src)
+        self.assertIsNotNone(menu)
+        self.assertIn(' sift1m ', ' %s ' % menu.group(1), 'list 菜单缺 sift1m')
+
+    def test_availability_table_lists_sift1m(self):
+        m = re.search(r'for _t in ([^;]+); do', self.lib)
+        self.assertIsNotNone(m, '可用性表没找到')
+        self.assertIn('sift1m', m.group(1), 'track_availability_table 缺 sift1m')
+
+    def test_corpus_and_query_sources_wired(self):
+        """语料与查询集的落地路径（不进 git，起跑时软链）。"""
+        self.assertIn('documents-1m.json', self.src, 'prepare_track_corpus 没有 sift 语料分支')
+        self.assertIn('SIFT_CORPUS', self.src)
+        self.assertIn('SIFT_QUERIES', self.src)
+        self.assertIn('查询向量维度 $qd ≠ 128', self.src, 'prepare_queries 缺 128 维断言')
+
+
+class TestLibDerivation(unittest.TestCase):
+
+    def test_dir_and_index_name(self):
+        p = bash_run(
+            'b=$(track_base sift1m); d=$(track_dir sift1m); i=$(track_index sift1m)\n'
+            '[ "$b" = sift1m ] || { echo "base: $b" >&2; exit 1; }\n'
+            '[ "$d" = "%s" ] || { echo "dir: $d" >&2; exit 1; }\n'
+            '[ "$i" = "%s" ] || { echo "index: $i" >&2; exit 1; }\n'
+            % (TRACK, INDEX_NAME))
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+
+    def test_params_shards_and_default_full_scale(self):
+        p = bash_run('track_params sift1m')
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        out = p.stdout.strip()
+        self.assertIn('number_of_shards:3', out, 'index.json 是模板，不传分片就落到模板默认')
+        self.assertIn('ingest_percentage:100', out)
+        self.assertNotIn('bulk_warmup', out, '全量跑法不该带缩量预热')
+
+    def test_lite_params_pull_warmup_down(self):
+        """缩量冒烟必须联动压小预热，否则写段整段落进预热 → 吞吐 null。"""
+        p = bash_run('track_params sift1m', env_extra={'SIFT_PCT': '2'})
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        out = p.stdout.strip()
+        self.assertIn('ingest_percentage:2', out)
+        self.assertRegex(out, r'bulk_warmup:\d+',
+                         'SIFT_PCT<100 却没传 bulk_warmup（缩量场会判 METRIC-NULL-FAIL）')
+        w = int(re.search(r'bulk_warmup:(\d+)', out).group(1))
+        self.assertLess(w, 10, '缩量预热门槛高于全量默认，等于没压')
+
+    def test_generic_derivations_stay_empty(self):
+        """sift1m 是独立基座：不是压缩变体、不量化、两侧引擎通用。"""
+        p = bash_run(
+            'for f in track_compression track_source_reuse track_quant track_needs_enc; do\n'
+            '  printf "%s=%s\\n" "$f" "$($f sift1m)"\n'
+            'done\n'
+            'printf "engines=%s\\n" "$(track_engines sift1m)"\n'
+            'printf "dir_is_variant=%s\\n" "$(track_dir sift1m-codec-zstd-sr)"')
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        kv = dict(l.split('=', 1) for l in p.stdout.strip().splitlines())
+        self.assertEqual(kv['track_compression'], '')
+        self.assertEqual(kv['track_source_reuse'], '')
+        self.assertEqual(kv['track_quant'], '')
+        self.assertEqual(kv['engines'], '', 'sift1m 两侧引擎通用，不该被锁到 easysearch')
+
+
+class TestTimeouts(unittest.TestCase):
+    """求和为 0 = rally 一起跑就被 timeout 杀掉（新赛道最常漏的一条）。"""
+
+    def _tmo(self, fn):
+        # track_base 在 vm-bench-lib.sh 里（bash_run 已 source），只有超时函数在 run-bench
+        p = bash_run(runner_function(fn) + '%s sift1m\n' % fn)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        return p.stdout.strip()
+
+    def test_write_and_query_timeouts_are_positive(self):
+        w, q = self._tmo('track_tmo_w'), self._tmo('track_tmo_q')
+        self.assertRegex(w, r'^\d+$', 'track_tmo_w sift1m 没分支（空值）')
+        self.assertRegex(q, r'^\d+$', 'track_tmo_q sift1m 没分支（空值）')
+        self.assertGreater(int(w), 0)
+        self.assertGreater(int(q), 0)
+
+
+@unittest.skipIf(jinja2 is None, '需要 jinja2')
+class TestTrackDefinitionsRender(unittest.TestCase):
+
+    def test_index_renders_hnsw_without_quant_param(self):
+        """这条就是拦 default(hnsw) 丢引号：未传参必须渲染出 hnsw，不是空串。"""
+        idx = render(os.path.join(TRACK, 'index.json'),
+                     {'number_of_shards': 3, 'number_of_replicas': 0})
+        vec = idx['mappings']['properties']['vector']
+        io = vec['index_options']
+        self.assertEqual(io['type'], 'hnsw',
+                         '基线臂 index_options.type 渲染成 %r —— 量化条件块或 default() 漂了' % io['type'])
+        self.assertEqual(vec['dims'], 128)
+        self.assertEqual(vec['similarity'], 'l2_norm')
+        self.assertEqual(idx['settings']['index']['number_of_shards'], 3)
+        self.assertEqual(idx['settings']['index']['number_of_replicas'], 0)
+
+    def test_index_honours_quant_and_budget_params(self):
+        idx = render(os.path.join(TRACK, 'index.json'),
+                     {'vector_index_type': 'bbq_hnsw', 'vector_m': 32,
+                      'vector_ef_construction': 200})
+        io = idx['mappings']['properties']['vector']['index_options']
+        self.assertEqual(io, {'type': 'bbq_hnsw', 'm': 32, 'ef_construction': 200})
+
+    def test_challenge_fragment_renders_and_keeps_gate(self):
+        src = open(os.path.join(TRACK, 'challenges', 'default.json'), encoding='utf-8').read()
+        env = jinja2.Environment(undefined=jinja2.Undefined)
+        chs = json.loads(env.from_string('[' + src + ']').render())
+        by_name = {c['name']: c for c in chs}
+        self.assertEqual(sorted(by_name), ['query-only', 'write-only'],
+                         'derive_full_challenge 要靠这两个挑战名拼 full')
+        self.assertTrue(by_name['write-only'].get('default'), '缺 default 挑战，rally 直接拒')
+        names = [t.get('name') or t['operation']['operation-type']
+                 for t in by_name['write-only']['schedule']]
+        self.assertIn('index-append', names)
+        self.assertIn('wait-for-single-segment', names, '单段门禁是查询口径的前提')
+        self.assertIn('force-merge', names)
+        q = [t.get('name') for t in by_name['query-only']['schedule']]
+        # bench-export.RECALL_TASK_BY_K 按这两个任务名取 recall，改名要同步
+        self.assertEqual(q, ['knn-search-10-100', 'knn-search-100-1000'])
+
+    def test_write_warmup_default_is_below_measured_write_duration(self):
+        """默认预热必须留出可计量窗口：1M 全量写实测 ~30s，预热不能再是 40s。"""
+        src = open(os.path.join(TRACK, 'challenges', 'default.json'), encoding='utf-8').read()
+        m = re.search(r'"warmup-time-period": \{\{bulk_warmup \| default\((\d+)\)\}\}', src)
+        self.assertIsNotNone(m, '写段预热没有 bulk_warmup 旋钮')
+        self.assertLess(int(m.group(1)), 30,
+                        '预热 ≥ 实测写段耗时（30s）会把 index-append 吞成 null 吞吐')
+
+    def test_operations_declare_the_vector_field(self):
+        src = open(os.path.join(TRACK, 'operations', 'default.json'), encoding='utf-8').read()
+        ops = json.loads('[' + src + ']')
+        self.assertEqual([o['name'] for o in ops], ['knn-search-10-100', 'knn-search-100-1000'])
+        for o in ops:
+            self.assertEqual(o['param-source'], 'knn-param-source')
+            self.assertEqual(o['vector-field'], 'vector')
+
+    def test_track_declares_corpus_matching_the_variant_ledger(self):
+        src = open(os.path.join(TRACK, 'track.json'), encoding='utf-8').read()
+        env = jinja2.Environment(undefined=jinja2.Undefined)
+        # 剥掉 rally.helpers 导入与 collect 占位（那两块要 rally 的 loader 才有意义），
+        # 剩下的骨架是纯 JSON + Jinja，可独立渲染
+        src = re.sub(r'\{%\s*import .*?%\}\n', '', src)
+        src = src.replace('{{ rally.collect(parts="operations/*.json") }}', '')
+        src = src.replace('{{ rally.collect(parts="challenges/*.json") }}', '')
+        spec = json.loads(env.from_string(src)
+            .render())
+        self.assertEqual([i['name'] for i in spec['indices']], [INDEX_NAME])
+        self.assertEqual([i['body'] for i in spec['indices']], ['index.json'])
+        corpus = spec['corpora'][0]
+        self.assertEqual(corpus['name'], 'sift-1m')
+        doc = corpus['documents'][0]
+        self.assertEqual(doc['source-file'], 'documents-1m.json')
+        self.assertEqual(doc['document-count'], 1000000)
+        self.assertTrue(doc['includes-action-and-meta-data'],
+                        '语料含 action 行 → 必须声明，否则 rally 会再包一层 meta')
+        variant = open(os.path.join(TRACK, 'VARIANT.txt'), encoding='utf-8').read()
+        self.assertIn('documents-1m.json', variant)
+        self.assertIn(INDEX_NAME, variant, 'VARIANT.txt 要记下索引名不可改的原因')
+
+
+class TestTrackFilesPresent(unittest.TestCase):
+
+    def test_definition_files_exist(self):
+        for rel in ('track.json', 'index.json', 'track.py',
+                    'challenges/default.json', 'operations/default.json', 'VARIANT.txt'):
+            self.assertTrue(os.path.isfile(os.path.join(TRACK, rel)), '缺文件: %s' % rel)
+
+    def test_param_source_reads_bare_vector_lines(self):
+        """SIFT queries.json 每行是裸数组（不是 {"vector": [...]}），track.py 按这个口径写。"""
+        src = open(os.path.join(TRACK, 'track.py'), encoding='utf-8').read()
+        self.assertIn('queries.json', src)
+        self.assertIn('vector-field', src, 'track.py 应认 operations 里声明的 vector-field')
+
+
+if __name__ == '__main__':
+    unittest.main()

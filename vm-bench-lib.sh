@@ -191,7 +191,7 @@ track_availability_table() {
   local _t _d
   for _t in geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc geonames-upsert hnsw hv1024 nested \
             hv1024x hv1024x-int8 hv1024x-bbq hv1024x-codec-zstd-sr \
-            hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk; do
+            hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk sift1m; do
     _d=$(track_dir "$_t" 2>/dev/null || echo "");   # 变体与基座同目录（压缩/量化走 params）
     if [ -n "$_d" ] && [ -f "$_d/track.json" ]; then
       printf '  %s %-24s %s\n' "✔" "$_t" "$_d"
@@ -214,6 +214,7 @@ track_index() { # <id> → 索引名（变体沿用基础赛道的索引名）
     geo) echo "geonames";;
     geonames-upsert) echo "geonames-upsert";;
     nested) echo "sonested";;
+    sift1m) echo "sift-release-1m";;
     *) echo "vectors";;
   esac; }
 track_engines() { # <id> → 允许的引擎空格列表（空 = 两侧通用；消费方必须用词匹配，勿全等比较）
@@ -250,7 +251,7 @@ track_params() { # <id> [engine] → esrally --track-params（空 = 不传；eng
   local b; b=$(track_base "$1")
   local p=""
   case "$b" in
-    geo|nested|hv1024|geonames-upsert|hnsw) p="number_of_shards:${SHARDS:-3},number_of_replicas:${REPLICAS:-0}";;
+    geo|nested|hv1024|geonames-upsert|hnsw|sift1m) p="number_of_shards:${SHARDS:-3},number_of_replicas:${REPLICAS:-0}";;
   esac
   # 压缩档与 source_reuse：索引级设置，走 --track-params（标量，无逗号，rally 2.12 解析可靠），
   # 由 index.json 的条件块写入 settings（{% if index_codec is defined %} /
@@ -273,6 +274,18 @@ track_params() { # <id> [engine] → esrally --track-params（空 = 不传；eng
   #   settings，多传反而依赖"残留参数不生效"这条约定。
   case "$1" in
     geo-lite|geo-lite-enc) p="${p:+$p,}lite_ingest_percentage:${LITE_PCT:-5}";;
+  esac
+  # sift1m 缩量：SIFT_PCT=<1..100> 只改写段的 ingest-percentage（吃语料前缀），
+  # 查询段与召回口径不变。冒烟用 SIFT_PCT=2 ≈2 万条，全量跑法不要设。
+  case "$1" in
+    sift1m)
+      p="${p:+$p,}ingest_percentage:${SIFT_PCT:-100}"
+      # 缩量冒烟（SIFT_PCT<100）必须同步压小写段预热：SIFT_PCT=2 时 2 万条几秒写完，
+      # 整段落在预热窗口里 → index-append 吞吐为 null → 全场判 METRIC-NULL-FAIL
+      # （实测 20261202 ez3100-sift1m-r1 try2/try3）。全量写段实测约 30s，赛道默认
+      # 预热已收到 10s（不是 hv1024x 的 40s），不设 SIFT_PCT 时走这份默认。
+      [ "${SIFT_PCT:-100}" != 100 ] && p="${p:+$p,}bulk_warmup:${SIFT_BULK_WARMUP:-1}"
+      ;;
   esac
   # 缩量加密臂 × OpenSearch：cryptofs 走上游 storage-encryption 插件。enc_store_type 是
   # 标量参数（rally CLI 传不了 JSON），key_provider 由 lite.json 的 cryptofs 分支烘默认

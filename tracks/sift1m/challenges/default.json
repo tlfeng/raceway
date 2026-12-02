@@ -1,0 +1,40 @@
+{
+  "name": "write-only",
+  "default": true,
+  "description": "Index 1M SIFT 128-dim vectors, force-merge to 1 segment per shard",
+  "schedule": [
+    { "operation": { "operation-type": "delete-index" } },
+    { "operation": { "operation-type": "create-index", "settings": {{index_settings | default({}) | tojson}} } },
+    { "operation": { "operation-type": "cluster-health", "request-params": { "wait_for_status": "green" }, "retry-until-success": true } },
+    {
+      "name": "index-append",
+      "operation": { "operation-type": "bulk", "bulk-size": {{bulk_size | default(500)}}, "ingest-percentage": {{ingest_percentage | default(100)}} },
+      "warmup-time-period": {{bulk_warmup | default(10)}},
+      "clients": {{bulk_indexing_clients | default(8)}}
+    },
+    { "name": "refresh-after-index", "operation": { "operation-type": "refresh", "request-timeout": 1200, "include-in-reporting": true } },
+    {
+      "name": "force-merge",
+      "operation": { "operation-type": "force-merge", "mode": "polling", "max-num-segments": {{max_num_segments | default(1)}}, "request-timeout": 7200, "include-in-reporting": false }
+    },
+    { "name": "refresh-after-force-merge", "operation": "refresh" },
+    {
+      "name": "wait-until-merges-finish",
+      "operation": { "operation-type": "index-stats", "index": "_all", "condition": { "path": "_all.total.merges.current", "expected-value": 0 }, "retry-until-success": true, "include-in-reporting": false }
+    },
+    {
+      "name": "wait-for-single-segment",
+      "operation": { "operation-type": "index-stats", "index": "sift-release-1m",
+        "condition": { "path": "_all.total.segments.count", "expected-value": {{expected_segments | default(3)}} },
+        "retries": 120, "retry-wait-period": 5, "retry-on-error": true, "include-in-reporting": false }
+    }
+  ]
+},
+{
+  "name": "query-only",
+  "description": "ANN queries against the pre-built index (no indexing)",
+  "schedule": [
+    { "name": "knn-search-10-100", "operation": "knn-search-10-100", "warmup-iterations": {{search_warmup | default(100)}}, "iterations": {{search_iterations | default(1000)}} },
+    { "name": "knn-search-100-1000", "operation": "knn-search-100-1000", "warmup-iterations": {{search_warmup | default(100)}}, "iterations": {{search_iterations | default(1000)}} }
+  ]
+}
