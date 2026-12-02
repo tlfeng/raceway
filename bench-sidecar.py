@@ -360,9 +360,21 @@ def index_size_stats(text):
     j = probe_json(text)
     if not isinstance(j, dict) or not isinstance(j.get("indices"), dict):
         return None
-    p = j["indices"].get("primaries") or {}
-    t = j["indices"].get("total") or {}
+    # 两种 level 都要认：默认 level=indices 时 primaries/total 挂在 indices.<索引名> 下
+    # （实测 ES 9.5.6 / EZ 3.0.0 都是这个形状），只有 level=shards 之类才直接在 indices 上。
+    node = j["indices"]
+    name = None
+    if "primaries" not in node and "total" not in node:
+        named = [(k, v) for k, v in node.items()
+                 if isinstance(v, dict) and ("primaries" in v or "total" in v)]
+        if len(named) != 1:
+            return None
+        name, node = named[0]
+    p = node.get("primaries") or {}
+    t = node.get("total") or {}
     out = {}
+    if name:
+        out["index"] = name
     if (p.get("store") or {}).get("size_in_bytes") is not None:
         out["primary_store_bytes"] = p["store"]["size_in_bytes"]
     if (t.get("store") or {}).get("size_in_bytes") is not None:

@@ -490,18 +490,29 @@ class TestIndexSizeCaliber(unittest.TestCase):
 
     def test_parser_rejects_non_stats_payloads(self):
         m = self._sidecar()
+        # 真机形态（ES 9.5.6 / EZ 3.0.0 实测）：默认 level=indices，
+        # primaries/total 挂在 indices.<索引名> 里，顶层另有 _shards 与 _all
         good = json.dumps({'_shards': {'total': 3, 'successful': 3, 'failed': 0},
-                           'indices': {
-                               'primaries': {'store': {'size_in_bytes': 606000000},
+                           '_all': {'primaries': {'store': {'size_in_bytes': 0}}},
+                           'indices': {'sift-release-1m': {
+                               'uuid': 'abc', 'health': 'green', 'status': 'open',
+                               'primaries': {'store': {'size_in_bytes': 605099598},
                                              'docs': {'count': 1000000}},
-                               'total': {'store': {'size_in_bytes': 606000000}}}})
-        self.assertEqual(m.index_size_stats(good)['primary_store_bytes'], 606000000)
+                               'total': {'store': {'size_in_bytes': 605099598}}}}})
+        got = m.index_size_stats(good)
+        self.assertEqual(got['primary_store_bytes'], 605099598)
+        self.assertEqual(got['total_store_bytes'], 605099598)
+        self.assertEqual(got['index'], 'sift-release-1m', '体积必须带索引名，否则不知道量的是谁')
+        self.assertEqual(got['shards'], {'total': 3, 'successful': 3, 'failed': 0})
         self.assertEqual(m.index_size_stats(good)['docs'], 1000000)
         for bad, why in ((None, '缺文件'), ('', '空文件'),
                          ('curl: (7) Failed to connect', 'curl 报错文本'),
                          (json.dumps({'error': {'type': 'index_not_found_exception'}}),
                           '索引不存在'),
-                         (json.dumps({'error': 'Unauthorized'}), '401 空壳')):
+                         (json.dumps({'error': 'Unauthorized'}), '401 空壳'),
+                         (json.dumps({'indices': {}}), '空 indices'),
+                         (json.dumps({'indices': {'a': {'primaries': {}},
+                                                   'b': {'primaries': {}}}}), '多索引歧义')):
             self.assertIsNone(m.index_size_stats(bad), '不该产出数值: %s' % why)
 
     def test_export_declares_both_new_columns(self):
