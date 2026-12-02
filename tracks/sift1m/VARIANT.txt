@@ -26,10 +26,24 @@
      write-only/query-only，跑前由 derive_full_challenge 拼 full.json）；
   ② 分片 1 → 3；③ 查询任务由 time-period 60s × {1,8} 客户端改为 iterations 口径，与 hv1024x 可比。
 
-recall
-  未接 raceway 的 recall 探针（hv-recall-self.py 写死 field=emb + docid 取值，本赛道是
-  field=vector 且 _source 关闭）。hdf5 的 neighbors[10000][100] 就是精确真值，
-  要接的话按 _id 比对即可，另写探针。
+recall（已接，20261203）
+  真值不用现算：hdf5 的 neighbors[10000][100] 就是精确 top-100，行号对齐 test 集，
+  下标即文档 _id。生成器 gen-truth.py（需 h5py）产出不进 git 的两件套：
+    python3 tracks/sift1m/gen-truth.py \
+        --hdf5 /testing/hnsw-bench/datasets/sift-128-euclidean.hdf5 --out-dir tracks/sift1m
+    → queries-recall.jsonl（10000 行，每行 vector: 128 维数组）
+      truth.jsonl（10000 行，每行 100 个精确邻居 id）
+  探针 recall-probe.py 随赛道走：run-bench 的 recall_probe 优先用
+  <track>/recall-probe.py（显式设 RECALL_SCRIPT 时仍以它为准）。通用探针接不住本赛道
+  的三点差异：字段是 vector 不是 emb、_source 关闭所以身份取 hit _id 而不是 docvalue
+  docid、真值来自 hdf5 而不是 ExactKnn 自算。
+  跑法：RECALL=1 ./run-bench.sh sift1m 1 <conf>（默认取前 2000 条，RECALL_LIMIT 可调）
+  实测（ez3100 / hnsw m16 efC100 / forcemerge 单段 / 2000 条）：
+    k=10  c=100  → avg_recall 0.9838（min 0.60，23.8s）
+    k=100 c=1000 → avg_recall 0.9990（min 0.93，33.9s）
+  入库形态：family=recall、metric=recall、stat=mean/min、direction=higher-better，
+  挂在 knn-search-10-100 / knn-search-100-1000 两个任务名下 —— 这两个任务名不要改
+  （bench-export.RECALL_TASK_BY_K 按它回填）。
 
 写段预热口径（重要）
   实测 ez3100 / 3 节点 / heap 16g / bulk 500 × 8 客户端：1M × 128 维全量写入只花

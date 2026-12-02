@@ -1476,8 +1476,16 @@ sidecar_capture() { # <fid> <w|q> <tk> <rnd> <att> <track_dir> <track_params> [c
 # 索引在线时打 k10/ef100 与 k100/ef1000，和精确真值比对召回。
 # 召回塌了的性能数字不作数（PLAN §一 护栏），所以这两档必须落在结果里。
 recall_probe() { # <fid> <track_dir> <track_key>
-  local fid="$1" tdir="$2" tk="$3"
-  local script="${RECALL_SCRIPT:-/testing/aijiami-perf-test/hv-bench/hv-recall-self.py}"
+  local fid="$1" tdir="$2" tk="$3" script
+  # 探针优先取赛道自带的那份（<track>/recall-probe.py）：真值口径、向量字段名、
+  # 命中 id 取法都与赛道定义绑死，通用探针（field=emb + docid）接不住别的形状。
+  # RECALL_SCRIPT 显式指定时仍以它为准（临时换实现/排查用）。
+  if [ -z "${RECALL_SCRIPT:-}" ] && [ -f "$tdir/recall-probe.py" ]; then
+    script="$tdir/recall-probe.py"
+    log "  recall 探针: 赛道自带 $script"
+  else
+    script="${RECALL_SCRIPT:-/testing/aijiami-perf-test/hv-bench/hv-recall-self.py}"
+  fi
   [ -f "$script" ] || { log "  警告: recall 探针脚本缺失: $script（跳过）"; return 0; }
   local idx host; idx=$(track_index "$tk"); host="https://${VM_IPS[0]}:$HTTP_PORT"
   local k cand out
