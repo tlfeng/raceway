@@ -142,6 +142,8 @@ track_dir() { # <赛道/变体 id> → 目录
       # 向量量化族四臂（hnsw / int8 / bbq / zstd+sr）**一份基座定义**，
       # 量化档走 --track-params（vector_index_type）。
       echo "$ROOT/tracks/hv1024x";;
+    sift1m-bbq|sift1m-bbqdisk) echo "$ROOT/tracks/sift1m";;
+    sift1m-os-bbq|sift1m-os-disk) echo "$ROOT/tracks/sift1m-os";;
     geo-enc|geo-snap|geo-snap-enc|geo-lite|geo-lite-enc|geo-write|geo-write-enc)
       # 加密/快照/缩量/写入变体走同一定版目录：encrypted_store、快照仓库参数、
       # lite 的数据量、写入族的引擎选通都经 --track-params 或挑战文件选通。
@@ -172,7 +174,8 @@ track_quant() { # <id> → index_options.type（空 = 不量化）
   # int8_hnsw = 标量量化，bbq_hnsw = 二值量化；ES 8.19.23 与 Easysearch 2.5.1 两侧都能建。
   # 与压缩档是**两个独立维度**，别混：量化走 vector_index_type，压缩走 index_codec。
   case "$(track_base "$1")" in
-    hv1024x-os*) echo "";;
+    hv1024x-os*|sift1m-os*) echo "";;
+    sift1m-bbqdisk) echo "bbq_disk";;   # 不收 *-bbqdisk：hvik 的同名后缀由 HVIK_VTYPE 管
     *-int8) echo "int8_hnsw";;
     *-bbq) echo "bbq_hnsw";;
     *) echo "";; esac; }
@@ -192,7 +195,7 @@ track_availability_table() {
   for _t in geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc geonames-upsert hnsw hv1024 nested \
             hv1024x hv1024x-int8 hv1024x-bbq hv1024x-codec-zstd-sr \
             hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk sift1m \
-            hvik-bbqdisk; do
+            hvik-bbqdisk sift1m-bbqdisk sift1m-os-bbq sift1m-os-disk sift1m-bbq sift1m-os; do
     _d=$(track_dir "$_t" 2>/dev/null || echo "");   # 变体与基座同目录（压缩/量化走 params）
     if [ -n "$_d" ] && [ -f "$_d/track.json" ]; then
       printf '  %s %-24s %s\n' "✔" "$_t" "$_d"
@@ -215,7 +218,7 @@ track_index() { # <id> → 索引名（变体沿用基础赛道的索引名）
     geo) echo "geonames";;
     geonames-upsert) echo "geonames-upsert";;
     nested) echo "sonested";;
-    sift1m) echo "sift-release-1m";;
+    sift1m*) echo "sift-release-1m";;
     *) echo "vectors";;
   esac; }
 track_engines() { # <id> → 允许的引擎空格列表（空 = 两侧通用；消费方必须用词匹配，勿全等比较）
@@ -228,6 +231,10 @@ track_engines() { # <id> → 允许的引擎空格列表（空 = 两侧通用；
   case "$(track_canonical "$1")" in
     geo-enc|geo-snap|geo-snap-enc) echo "easysearch"; return 0;;
     geo-lite-enc|geo-write-enc) echo "easysearch opensearch"; return 0;;
+    # sift 家族按 mappings 分家：os 臂是 knn_vector（只 OpenSearch 认），其余是
+    # dense_vector（只 ES/Easysearch 认）。配错是建索引即报错，这里提前挡掉一场。
+    sift1m-os*) echo opensearch; return 0;;
+    sift1m|sift1m-bbq|sift1m-bbqdisk) echo "easysearch elasticsearch"; return 0;;
   esac
   track_is_variant "$1" || { echo ""; return 0; }
   comp=$(track_compression "$1"); sr=$(track_source_reuse "$1")
@@ -252,7 +259,7 @@ track_params() { # <id> [engine] → esrally --track-params（空 = 不传；eng
   local b; b=$(track_base "$1")
   local p=""
   case "$b" in
-    geo|nested|hv1024|geonames-upsert|hnsw|hvik-bbqdisk|sift1m) p="number_of_shards:${SHARDS:-3},number_of_replicas:${REPLICAS:-0}";;
+    geo|nested|hv1024|geonames-upsert|hnsw|hvik-bbqdisk|sift1m*) p="number_of_shards:${SHARDS:-3},number_of_replicas:${REPLICAS:-0}";;
   esac
   # 压缩档与 source_reuse：索引级设置，走 --track-params（标量，无逗号，rally 2.12 解析可靠），
   # 由 index.json 的条件块写入 settings（{% if index_codec is defined %} /
@@ -276,10 +283,18 @@ track_params() { # <id> [engine] → esrally --track-params（空 = 不传；eng
   case "$1" in
     geo-lite|geo-lite-enc) p="${p:+$p,}lite_ingest_percentage:${LITE_PCT:-5}";;
   esac
+  # OpenSearch 三臂：一份 tracks/sift1m-os 定义 + os_arm 选通。它不是"量化档"——
+  # mappings 是 knn_vector（与 ES 的 dense_vector 不通用），所以单独成族成目录。
+  # disk 臂额外带 rescore_oversample：缺了它 on_disk + 32x 的召回会莫名偏低。
+  case "$1" in
+    sift1m-os)      p="${p:+$p,}os_arm:hnsw";;
+    sift1m-os-bbq)  p="${p:+$p,}os_arm:bbq";;
+    sift1m-os-disk) p="${p:+$p,}os_arm:disk,rescore_oversample:2.0";;
+  esac
   # sift1m 缩量：SIFT_PCT=<1..100> 只改写段的 ingest-percentage（吃语料前缀），
   # 查询段与召回口径不变。冒烟用 SIFT_PCT=2 ≈2 万条，全量跑法不要设。
   case "$1" in
-    sift1m)
+    sift1m*)
       p="${p:+$p,}ingest_percentage:${SIFT_PCT:-100}"
       # 缩量冒烟（SIFT_PCT<100）必须同步压小写段预热：SIFT_PCT=2 时 2 万条几秒写完，
       # 整段落在预热窗口里 → index-append 吞吐为 null → 全场判 METRIC-NULL-FAIL

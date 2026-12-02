@@ -1,0 +1,31 @@
+{% set arm = os_arm | default('hnsw') %}
+{
+  "settings": {
+    "index": {
+      "number_of_shards": {{ number_of_shards | default(3) }},
+      "number_of_replicas": {{ number_of_replicas | default(0) }}
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "_source": { "enabled": false },
+    "properties": {
+      "vector": {
+        "type": "knn_vector",
+        "dimension": 128,
+        "space_type": "l2",
+{% if arm == 'bbq' %}
+        "compression_level": "32x",
+{% elif arm == 'disk' %}
+        "mode": "on_disk",
+        "compression_level": "32x",
+{% endif %}
+        "method": {
+          "name": "hnsw",
+          "engine": "{{ 'faiss' if arm == 'disk' else 'lucene' }}",
+          "parameters": { "m": {{ vector_m | default(16) }}, "ef_construction": {{ vector_ef_construction | default(100) }} }
+        }
+      }
+    }
+  }
+}

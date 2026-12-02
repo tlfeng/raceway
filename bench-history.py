@@ -152,7 +152,8 @@ QUANT_SUFFIXES = ('-int8', '-bbq')
 # 独立目录定义的家族成员：-os / -bbq / -disk 是**名字的一部分**（mappings 各不相同，
 # 差异表达不成 track-params），不是变体后缀 —— base_of 不得剥（否则 hv1024x-os-bbq
 # 被错剥成 hv1024x-os，canon_track 归一不出来，整场被 track_unknown 闸门挡掉）。
-DIR_FAMILY_BASES = ('hv1024x-os', 'hv1024x-bbqdisk')
+DIR_FAMILY_BASES = ('hv1024x-os', 'hv1024x-bbqdisk',
+                  'sift1m-os', 'sift1m-bbqdisk')
 
 
 def canonical_id(tid):
@@ -222,6 +223,12 @@ def engines_of(tid):
     c = canonical_id(tid)
     if c in ('geo-enc', 'geo-snap', 'geo-snap-enc'):
         return 'easysearch'
+    # sift 家族按 mappings 分家（与 vm-bench-lib track_engines 同一套规则）：
+    # os 臂是 knn_vector，只 OpenSearch 认；其余是 dense_vector，只 ES/Easysearch 认。
+    if c.startswith('sift1m-os'):
+        return 'opensearch'
+    if c in ('sift1m', 'sift1m-bbq', 'sift1m-bbqdisk'):
+        return 'easysearch elasticsearch'
     if not is_variant(tid):
         return None
     if source_reuse_of(tid) or compression_of(tid) == 'ZSTD':

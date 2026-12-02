@@ -1,0 +1,40 @@
+赛道: sift1m-os（三臂共用一份定义：sift1m-os / sift1m-os-bbq / sift1m-os-disk）
+基础赛道: sift1m-os（独立目录定义，不是 sift1m 的 params 变体 —— mappings 类型不同）
+
+口径
+  语料   与 sift1m 完全同一份（documents-1m.json，1M × 128 float，
+         sha256 086ec3adb6e08a0fcad60e6053c9d2a93700b8aa1e9859b76e7e9d4aab329e83；
+         action 行写死 _index=sift-release-1m → 索引名不可改）
+  查询集 同一份 queries.json（10000 × 128 维裸数组）
+  映射   knn_vector，dimension 128，space_type **l2**（SIFT 是欧氏集，不是 cosinesimil）
+         _source 关闭；分片 3、副本 0（走 --track-params 的 number_of_shards）
+  三臂   os_arm 单参数选通（不另建目录）：
+           hnsw → method{name:hnsw, engine:lucene}                        无压缩
+           bbq  → 同上 + compression_level 32x                            Lucene BBQ
+           disk → method{name:hnsw, engine:faiss} + mode on_disk + 32x    磁盘化
+         rescore 只在显式传 rescore_oversample 时发（当前仅 disk 臂由 runner 传 2.0）
+  写段   bulk 500 × 8 客户端、warmup 10s（与 sift1m 同一规则，不是 hv1024x 的 40s）
+         → refresh → force-merge 单段 → wait-until-merges-finish → 段数门禁
+  查段   knn-search-10-100 / knn-search-100-1000，warmup 100 / iterations 1000
+         任务名与 ES 侧一致（bench-export.RECALL_TASK_BY_K 按它回填 recall）
+
+与 ES/Easysearch 侧的**不等价**之处（对比结论必须带这几条）
+  1. 搜索宽度不是同一个旋钮：OS 是 ef_search（图遍历宽度），ES/EZ 是每分片
+     num_candidates。这里按同名档 100 / 1000 并列，不能当同一预算解读
+     （与 tracks/hv1024x-os 家族同口径，见 tracks/README.md 的搜索预算表）。
+  2. OS 没有 DiskBBQ 这个算法。os_arm=disk 是 faiss + mode on_disk + 32x 压缩，
+     语义上"向量落盘 + 高压缩"，但量化方式（PQ/SQ 系）与 ES 的 bbq_disk（1bit
+     二值量化 + 预存修正因子）不同，磁盘体积与召回曲线不可直接互推。
+  3. OS 的 32x 是 Lucene `compression_level`，与 ES `bbq_hnsw` 同为 1bit 但
+     rescore 策略与实现不同；rescore 档位由 rescore_oversample 控制。
+  4. 引擎版本：opensearch 3.9.0（自带 JDK，不接受 JDK_DIR）。
+
+recall
+  探针 recall-probe.py 随赛道走（OS 查询形态），真值与 ES 侧同一份：
+  run-bench 起跑前把 tracks/sift1m 的 queries-recall.jsonl / truth.jsonl 链进本目录。
+  身份取 hit _id（_source 关闭，无 docid 字段）。
+
+校验
+  esrally-work info --offline --track-path=<本目录> --challenge=full 通过；
+  index.json 三臂渲染差异由 tests/test_sift1m_runner.py 断言（含 disk 臂的 engine
+  切到 faiss、bbq 臂不带 mode 这两条易漂点）。

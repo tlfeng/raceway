@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
 # run-bench.sh —— 性能编排（配置 × 赛道 × 轮次，在压测机上运行；单入口，esrally 风格）
-#   ./run-bench.sh <geo|geo-enc|geo-snap|geo-snap-enc|geo-lite|geo-lite-enc|geo-write|geo-write-enc|gdef|gzstd|gbc|<赛道>-codec-<def|zstd|bc>[-sr]|hnsw|hv1024|nested|hv1024x|hv1024x-int8|hv1024x-bbq|hv1024x-codec-zstd-sr|hv1024x-bbqdisk|hv1024x-os|hv1024x-os-bbq|hv1024x-os-disk|hvik-bbqdisk|sift1m|upsert|codec|both|all|ds|ds-<档名>|list> [rounds=3] [配置文件]
+#   ./run-bench.sh <geo|geo-enc|geo-snap|geo-snap-enc|geo-lite|geo-lite-enc|geo-write|geo-write-enc|gdef|gzstd|gbc|<赛道>-codec-<def|zstd|bc>[-sr]|hnsw|hv1024|nested|hv1024x|hv1024x-int8|hv1024x-bbq|hv1024x-codec-zstd-sr|hv1024x-bbqdisk|hv1024x-os|hv1024x-os-bbq|hv1024x-os-disk|hvik-bbqdisk|sift1m-bbq|sift1m-bbqdisk|sift1m-os|sift1m-os-bbq|sift1m-os-disk|sift1m|upsert|codec|both|all|ds|ds-<档名>|list> [rounds=3] [配置文件]
 #   ./run-bench.sh list                          # 列可用赛道/配置模板/近期 campaign
 #   ./run-bench.sh --help                        # 用法页（赛道、三种编排、前置条件）
 #
@@ -53,7 +53,7 @@ declare -F track_params >/dev/null 2>&1 \
 
 # 赛道/模式名单：用法提示、参数校验、文件头注释三处共用这一份（WHAT_ARGS）。
 # 收敛成一份后，文案与实际 case 的漂移由 tests/test_codec_variants.py 挡住。
-WHAT_ARGS='geo|geo-enc|geo-snap|geo-snap-enc|geo-lite|geo-lite-enc|geo-write|geo-write-enc|gdef|gzstd|gbc|<赛道>-codec-<def|zstd|bc>[-sr]|hnsw|hv1024|nested|hv1024x|hv1024x-int8|hv1024x-bbq|hv1024x-codec-zstd-sr|hv1024x-bbqdisk|hv1024x-os|hv1024x-os-bbq|hv1024x-os-disk|hvik-bbqdisk|sift1m|upsert|codec|both|all|ds|ds-<档名>|list'
+WHAT_ARGS='geo|geo-enc|geo-snap|geo-snap-enc|geo-lite|geo-lite-enc|geo-write|geo-write-enc|gdef|gzstd|gbc|<赛道>-codec-<def|zstd|bc>[-sr]|hnsw|hv1024|nested|hv1024x|hv1024x-int8|hv1024x-bbq|hv1024x-codec-zstd-sr|hv1024x-bbqdisk|hv1024x-os|hv1024x-os-bbq|hv1024x-os-disk|hvik-bbqdisk|sift1m-bbq|sift1m-bbqdisk|sift1m-os|sift1m-os-bbq|sift1m-os-disk|sift1m|upsert|codec|both|all|ds|ds-<档名>|list'
 
 # 用法页：./run-bench.sh --help —— 压测机是纯命令行环境，参数、赛道清单、前置条件、
 # 产物在哪全在这一页里，不用去翻源码。
@@ -99,6 +99,11 @@ raceway · 压测编排入口（用法页）
   hvik-bbqdisk           1024 维 DiskBBQ + IK 中文文本复合稳定性  tracks/hvik-bbqdisk
                          （向量+ik_max_word/ik_smart+cat 同索引；HVIK_STEADY_SEC 开长稳，
                           HVIK_FILTERED 开 filtered kNN，HVIK_VTYPE 开对照臂；不传=纯基线）
+  sift1m-bbq           128 维 SIFT · bbq_hnsw      tracks/sift1m（vector_index_type 走 params）
+  sift1m-bbqdisk       128 维 SIFT · DiskBBQ        tracks/sift1m（同上；bbq_disk 不带 m/efC）
+  sift1m-os / -os-bbq / -os-disk                   OpenSearch 三臂 knn_vector + l2
+                         lucene hnsw / lucene 32x / faiss on_disk 32x，搜索宽度是 ef_search
+                         tracks/sift1m-os（一份定义 + os_arm 选通）
   upsert / geonames-upsert  geonames upsert/update 对比  tracks/geonames-upsert（doc_as_upsert 三段流）
   <赛道>-codec-<def|zstd|bc>[-sr]                    压缩变体（走 --track-params，不另存目录）
   gdef / gzstd / gbc      上面几个压缩变体的历史别名
@@ -129,14 +134,14 @@ suggest_track() { # <错的名字> → 猜一个 id（空 = 猜不出来）
   local w="$1" c
   for c in hv1024x-codec-zstd-sr hv1024x-int8 hv1024x-bbq hv1024x-bbqdisk \
            hv1024x-os-bbq hv1024x-os-disk hv1024x-os hv1024x hv1024 geonames-upsert \
-           hnsw nested geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc sift1m codec both all ds list gdef gzstd gbc; do
+           hnsw nested geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc sift1m-bbqdisk sift1m-os-bbq sift1m-os-disk sift1m-bbq sift1m-os sift1m codec both all ds list gdef gzstd gbc; do
     [ "$w" = "$c" ] && { printf '%s' "$c"; return 0; }
   done
   for c in hv1024x-codec-zstd-sr geo-codec-zstd-sr geo-codec-def-sr geo-codec-bc-sr \
            geo-codec-zstd geo-codec-def geo-codec-bc \
            geo-snap-enc geo-snap geo-enc \
            hv1024x-os-bbq hv1024x-os-disk hv1024x-os hv1024x-bbqdisk \
-           hv1024x-int8 hv1024x-bbq hv1024x hv1024 geonames-upsert hnsw nested geo sift1m codec both all ds; do
+           hv1024x-int8 hv1024x-bbq hv1024x hv1024 geonames-upsert hnsw nested geo sift1m-bbqdisk sift1m-os-bbq sift1m-os-disk sift1m-bbq sift1m-os sift1m codec both all ds; do
     case "$w" in *"$c"*) printf '%s' "$c"; return 0;; esac
   done
   return 0
@@ -238,7 +243,7 @@ else
 fi
 
 if [ "$WHAT" = list ]; then
-  echo "可用赛道: geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc gdef gzstd gbc hnsw hv1024 nested hv1024x hv1024x-int8 hv1024x-bbq hv1024x-codec-zstd-sr hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk sift1m hvik-bbqdisk geonames-upsert codec both all ds"
+  echo "可用赛道: geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc gdef gzstd gbc hnsw hv1024 nested hv1024x hv1024x-int8 hv1024x-bbq hv1024x-codec-zstd-sr hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk sift1m-bbqdisk sift1m-os-bbq sift1m-os-disk sift1m-bbq sift1m-os sift1m hvik-bbqdisk geonames-upsert codec both all ds"
   echo "  单跑某个压缩变体：<赛道>-codec-<def|zstd|bc>[-sr]（如 geo-codec-zstd-sr、geo-codec-bc）"
   echo
   echo "赛道 → 定义目录 → 现在能不能跑："
@@ -277,6 +282,11 @@ case "$WHAT" in
            # ⚠ 这里用**白名单**而不是 hv1024x* 前缀匹配：前缀匹配会把拼错的
            # "hv1024x-int88" 当成合法赛道，一路走到 rally 才炸（报错跟"名字打错"毫无关系）。
            # 压缩臂（hv1024x-codec-*）由上面的 *-codec-* 分支接住。
+  sift1m-bbq|sift1m-bbqdisk|sift1m-os|sift1m-os-bbq|sift1m-os-disk) TRACKS=("$WHAT");;
+           # sift1m 家族：ES/Easysearch 两臂共享 tracks/sift1m 一份定义（量化档走
+           # vector_index_type，bbq_disk 的 index_options 只有 type）；OS 三臂共享
+           # tracks/sift1m-os（mappings 类型不同，靠 os_arm 选通）。
+           # 引擎归属由 track_engines 挡：os 臂只准 opensearch，其余只准 ez/es。
   sift1m) TRACKS=(sift1m);;
            # SIFT 1M × 128 维（l2_norm、_source 关闭）：语料与查询集是压测机上的
            # ann-benchmarks 资产（SIFT_CORPUS / SIFT_QUERIES 旋钮），索引名钉在
@@ -927,10 +937,10 @@ prepare_queries() { # <赛道目录>
   local d="$1" n=2000
   local q="$d/queries.json"
   grep -q 'queries.json' "$d/track.py" 2>/dev/null || return 0
-  if [ ! -s "$q" ] && [ "$(basename "$d")" = sift1m ]; then
+  if [ ! -s "$q" ] && case "${d##*/}" in sift1m*) true;; *) false;; esac; then
     # sift1m 查询集 = hdf5 test 集原样导出（10,000 条 × 128 维），不在 git 里 → 软链回来
     local siq="${SIFT_QUERIES:-/testing/hnsw-bench/sift1m-release-performance-assets/track-query/queries.json}"
-    [ -f "$siq" ] || die "sift1m: SIFT 查询集不存在: $siq（可设 SIFT_QUERIES）"
+    [ -f "$siq" ] || die "$(basename "$d"): SIFT 查询集不存在: $siq（可设 SIFT_QUERIES）"
     ln -sf "$siq" "$q"
     log "  查询集已链接: $q"
   elif [ ! -s "$q" ]; then
@@ -952,8 +962,13 @@ PY
   # 维度断言只对 hv1024 系（查询集是本仓库生成器按 1024 维口径产的）；
   # hnsw 的 queries.json 是随语料自带的 96 维查询集（prepare_hnsw 已保证在位），不适用这个断言。
   case "$(basename "$d")" in
+    sift1m-os*) for rf in queries-recall.jsonl truth.jsonl; do
+        [ -e "$d/$rf" ] || ln -sf "$ROOT/tracks/sift1m/$rf" "$d/$rf"
+      done;;
+  esac
+  case "$(basename "$d")" in
     hv1024*|hvik-bbqdisk) [ "$qd" = "1024" ] || die "$(basename "$d"): 查询向量维度 $qd ≠ 1024";;
-    sift1m) [ "$qd" = "128" ] || die "sift1m: 查询向量维度 $qd ≠ 128";;
+    sift1m*) [ "$qd" = "128" ] || die "$(basename "$d"): 查询向量维度 $qd ≠ 128";;
   esac
   # hvik：中文 match 查询集（make-hvik-corpus.py 产出，随语料同源同种子）——
   # 不进 git，起跑前物化进赛道目录（软链即可，track.py 按文件路径读）。
@@ -1064,12 +1079,12 @@ track_tmo_w() { local b; b=$(track_base "$1"); case "$b" in
   hv1024) echo "$TIMEOUT_HV1024_W";;
   hv1024x*) echo "$TIMEOUT_HV1024_W";;
   hvik-bbqdisk) echo "${TIMEOUT_HVIK_W:-14400}";;
-  sift1m) echo "${TIMEOUT_SIFT_W:-1800}";;
+  sift1m*) echo "${TIMEOUT_SIFT_W:-3600}";;
   nested) echo "$TIMEOUT_NESTED_W";;
   ds-*) local dm; dm=$(track_dims "$1") || { echo "$TIMEOUT_DS_W"; return; }
         if [ "$dm" -ge 1536 ]; then echo "$TIMEOUT_DS_W_HI"; else echo "$TIMEOUT_DS_W"; fi;;
  esac; }
-track_tmo_q() { local b; b=$(track_base "$1"); case "$b" in geonames-upsert) echo "${TIMEOUT_UPSERT_Q:-$TIMEOUT_GEO_Q}";; geo) echo "$TIMEOUT_GEO_Q";; hnsw) echo "$TIMEOUT_HNSW_Q";; hv1024|hv1024x*) echo "$TIMEOUT_HV1024_Q";; hvik-bbqdisk) echo "${TIMEOUT_HVIK_Q:-5400}";; sift1m) echo "${TIMEOUT_SIFT_Q:-1200}";; nested) echo "$TIMEOUT_NESTED_Q";; ds-*) echo "$TIMEOUT_DS_Q";; esac; }
+track_tmo_q() { local b; b=$(track_base "$1"); case "$b" in geonames-upsert) echo "${TIMEOUT_UPSERT_Q:-$TIMEOUT_GEO_Q}";; geo) echo "$TIMEOUT_GEO_Q";; hnsw) echo "$TIMEOUT_HNSW_Q";; hv1024|hv1024x*) echo "$TIMEOUT_HV1024_Q";; hvik-bbqdisk) echo "${TIMEOUT_HVIK_Q:-5400}";; sift1m*) echo "${TIMEOUT_SIFT_Q:-1800}";; nested) echo "$TIMEOUT_NESTED_Q";; ds-*) echo "$TIMEOUT_DS_Q";; esac; }
 
 # 监控生命周期 ssh 重试：重 IO 场次收尾瞬间虚机 sshd 接受连接可超 8s（ConnectTimeout=8），
 # 单发失败即 ENV-FAIL 会把干净测量整场作废（jdk3c 20261113 夜 4 槽位实锤：ES bbqdisk/bbq r1/r3）。

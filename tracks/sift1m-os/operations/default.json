@@ -1,0 +1,16 @@
+{
+  "name": "knn-search-10-100",
+  "operation-type": "search",
+  "param-source": "knn-param-source",
+  "k": 10,
+  "ef-search": 100{% if rescore_oversample is defined %},
+  "oversample-factor": {{ rescore_oversample }}{% endif %}
+},
+{
+  "name": "knn-search-100-1000",
+  "operation-type": "search",
+  "param-source": "knn-param-source",
+  "k": 100,
+  "ef-search": 1000{% if rescore_oversample is defined %},
+  "oversample-factor": {{ rescore_oversample }}{% endif %}
+}

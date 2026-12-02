@@ -16,10 +16,10 @@
         "index": true,
         "similarity": "l2_norm",
         "index_options": {
-          "type": "{{ vector_index_type | default('hnsw') }}",
+          "type": "{{ vector_index_type | default('hnsw') }}"{% if vector_index_type is not defined or vector_index_type != 'bbq_disk' %},
           "m": {{ vector_m | default(16) }},
           "ef_construction": {{ vector_ef_construction | default(100) }}
-        }
+{% endif %}        }
       }
     }
   }

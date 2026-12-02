@@ -25,6 +25,7 @@
 import json
 import os
 import re
+import sys
 import shutil
 import subprocess
 import tempfile
@@ -152,7 +153,10 @@ class TestLibDerivation(unittest.TestCase):
         self.assertEqual(kv['track_compression'], '')
         self.assertEqual(kv['track_source_reuse'], '')
         self.assertEqual(kv['track_quant'], '')
-        self.assertEqual(kv['engines'], '', 'sift1m 两侧引擎通用，不该被锁到 easysearch')
+        # dense_vector 只在 ES/Easysearch 认（OS 是 knn_vector），所以这里是一张
+        # 白名单而不是空值（空 = 不限引擎）。
+        self.assertEqual(kv['engines'], 'easysearch elasticsearch',
+                         'sift1m 应限 ES/Easysearch，不该被排到 OpenSearch 之外还不声明')
 
 
 class TestTimeouts(unittest.TestCase):
@@ -264,6 +268,148 @@ class TestTrackFilesPresent(unittest.TestCase):
         src = open(os.path.join(TRACK, 'track.py'), encoding='utf-8').read()
         self.assertIn('queries.json', src)
         self.assertIn('vector-field', src, 'track.py 应认 operations 里声明的 vector-field')
+
+
+class TestArmsWiring(unittest.TestCase):
+    """sift1m 其余四臂的推导归属（三引擎对比批的骨架）。
+
+    两条设计选择都在这：ES/Easysearch 的量化臂**共享一份基座定义**（差异只是
+    index_options.type，能表达成 params），OpenSearch 三臂**另成目录**（mappings
+    类型是 knn_vector，与 dense_vector 不同族，且查询形态/探针都不同）。
+    """
+
+    def test_dirs_and_engines(self):
+        cases = (
+            # (id, 目录名, 量化档, 引擎白名单)
+            ('sift1m', 'sift1m', '', 'easysearch elasticsearch'),
+            ('sift1m-bbq', 'sift1m', 'bbq_hnsw', 'easysearch elasticsearch'),
+            ('sift1m-bbqdisk', 'sift1m', 'bbq_disk', 'easysearch elasticsearch'),
+            ('sift1m-os', 'sift1m-os', '', 'opensearch'),
+            ('sift1m-os-bbq', 'sift1m-os', '', 'opensearch'),
+            ('sift1m-os-disk', 'sift1m-os', '', 'opensearch'),
+        )
+        script = ""
+        for tid, d, q, eng in cases:
+            script += (
+                'printf "%%s|%%s|%%s\n" "$(track_dir %(t)s)" '
+                '"$(track_quant %(t)s)" "$(track_engines %(t)s)"\n' % {'t': tid})
+        p = bash_run(script)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        got = p.stdout.strip().splitlines()
+        self.assertEqual(len(got), len(cases))
+        for line, (tid, d, q, eng) in zip(got, cases):
+            dir_, quant, engines = line.split('|')
+            self.assertEqual(dir_, os.path.join(ROOT, 'tracks', d),
+                             '%s 目录归属错' % tid)
+            self.assertEqual(quant, q, '%s 量化档错（会导致静默跑成同一种索引）' % tid)
+            self.assertEqual(engines, eng, '%s 引擎白名单错' % tid)
+
+    def test_hvik_keeps_its_own_quant_mechanism(self):
+        """sift1m-bbqdisk 的量化规则必须**只**认 sift1m：hvik-bbqdisk 的同名后缀由
+        HVIK_VTYPE 旋钮管，全局规则会让 hvik 基线 params 多出一份 vector_index_type。"""
+        p = bash_run('track_quant hvik-bbqdisk')
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertEqual(p.stdout.strip(), '', 'bbq_disk 规则越界到 hvik 了')
+
+    def test_os_arm_selection(self):
+        want = {'sift1m-os': 'os_arm:hnsw',
+                'sift1m-os-bbq': 'os_arm:bbq',
+                'sift1m-os-disk': 'os_arm:disk,rescore_oversample:2.0'}
+        for tid, frag in want.items():
+            p = bash_run('track_params %s' % tid)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertIn(frag, p.stdout, '%s 没带上 %s' % (tid, frag))
+            self.assertIn('number_of_shards:3', p.stdout)
+
+    def test_os_track_renders_three_distinct_mappings(self):
+        if jinja2 is None:
+            self.skipTest('需要 jinja2')
+        base = os.path.join(ROOT, 'tracks', 'sift1m-os', 'index.json')
+        arms = {}
+        for arm in ('hnsw', 'bbq', 'disk'):
+            idx = render_file(base, {'number_of_shards': 3, 'number_of_replicas': 0,
+                                      'os_arm': arm})
+            arms[arm] = idx['mappings']['properties']['vector']
+        self.assertEqual(arms['hnsw'].get('compression_level'), None)
+        self.assertEqual(arms['hnsw'].get('mode'), None)
+        self.assertEqual(arms['hnsw']['method']['engine'], 'lucene')
+        self.assertEqual(arms['bbq']['compression_level'], '32x')
+        self.assertEqual(arms['bbq'].get('mode'), None, 'bbq 臂不该带 on_disk')
+        self.assertEqual(arms['disk']['method']['engine'], 'faiss')
+        self.assertEqual(arms['disk']['mode'], 'on_disk')
+        for arm in arms.values():
+            self.assertEqual(arm['dimension'], 128)
+            self.assertEqual(arm['space_type'], 'l2', 'SIFT 是欧氏集，不是 cosinesimil')
+
+    def test_es_bbq_disk_arm_drops_graph_params(self):
+        if jinja2 is None:
+            self.skipTest('需要 jinja2')
+        idx = render_file(os.path.join(TRACK, 'index.json'),
+                          {'vector_index_type': 'bbq_disk'})
+        self.assertEqual(idx['mappings']['properties']['vector']['index_options'],
+                         {'type': 'bbq_disk'},
+                         'DiskBBQ 带 m/ef_construction 会被引擎拒或静默忽略')
+
+    def test_os_operations_use_ef_search(self):
+        if jinja2 is None:
+            self.skipTest('需要 jinja2')
+        src = open(os.path.join(ROOT, 'tracks', 'sift1m-os', 'operations',
+                                'default.json'), encoding='utf-8').read()
+        env = jinja2.Environment(undefined=jinja2.Undefined)
+        ops = json.loads('[' + env.from_string(src).render() + ']')
+        for o in ops:
+            self.assertIn('ef-search', o, 'OS 侧搜索宽度是 ef_search，不是 num_candidates')
+            self.assertNotIn('num-candidates', o)
+        disk = json.loads('[' + env.from_string(src).render(rescore_oversample=2.0) + ']')
+        self.assertEqual(disk[0]['oversample-factor'], 2.0)
+
+    def test_os_query_dialect_is_not_es_shape(self):
+        src = open(os.path.join(ROOT, 'tracks', 'sift1m-os', 'track.py'),
+                   encoding='utf-8').read()
+        self.assertIn('"knn": {self._field: knn}', src.replace("'", '"'))
+        self.assertIn('ef_search', src)
+        probe = open(os.path.join(ROOT, 'tracks', 'sift1m-os', 'recall-probe.py'),
+                     encoding='utf-8').read()
+        self.assertIn('method_parameters', probe,
+                      'OS 探针必须发 OS 形态的查询，否则静默零命中')
+
+    def test_truth_files_are_linked_into_os_track(self):
+        src = open(os.path.join(ROOT, 'run-bench.sh'), encoding='utf-8').read()
+        self.assertIn('sift1m-os*) for rf in queries-recall.jsonl truth.jsonl', src,
+                      'OS 目录没有链 recall 两件套，RECALL=1 会在探针里读空文件')
+
+    def test_export_and_catalog_know_the_arms(self):
+        E = _import('bench-export')
+        C = _import('bench-compose')
+        for tid in ('sift1m-bbqdisk', 'sift1m-os', 'sift1m-os-bbq', 'sift1m-os-disk'):
+            self.assertIn(tid, E.CANON_TRACK, '%s 未登记，整场会被 track_unknown 丢掉' % tid)
+            self.assertEqual(E.DOCS.get(tid), 1000000)
+            self.assertEqual(E.CORPUS_NAME.get(tid), 'sift-1m')
+            self.assertIn(tid, C.BASE_TRACKS)
+            self.assertEqual(C.BASE_TRACKS[tid][3], False,
+                             '%s 的 index.json 没有压缩条件块，不该开压缩变体' % tid)
+        # sift1m-bbq 是量化档：入库归一到 sift1m，差异由 knn_index_type 列承载
+        self.assertEqual(E.canon_track('sift1m-bbq'), 'sift1m')
+        self.assertEqual(E.canon_track('sift1m-os-bbq'), 'sift1m-os-bbq',
+                         'OS 的 -bbq 后缀是名字的一部分，不能剥成 ES 的量化档')
+        H = _import('bench-history')
+        self.assertEqual(H.engines_of('sift1m-os-disk'), 'opensearch')
+        self.assertEqual(H.engines_of('sift1m'), 'easysearch elasticsearch')
+        self.assertEqual([k for k in C.TRACK_CATALOG if k.startswith('sift1m-os-codec')],
+                         [], 'OS 臂不该被生成压缩变体')
+
+
+def render_file(path, params):
+    src = open(path, encoding='utf-8').read()
+    env = jinja2.Environment(undefined=jinja2.Undefined)
+    return json.loads(env.from_string(src).render(**params))
+
+
+def _import(name):
+    import importlib
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    return importlib.import_module(name)
 
 
 if __name__ == '__main__':

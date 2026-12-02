@@ -424,6 +424,13 @@ BASE_TRACKS = {
     # 不支持压缩变体（index.json 没有 index_codec/source_reuse 条件块，
     # track_assert_storage_params 会直接挡掉 hvik-bbqdisk-codec-*）。
     'hvik-bbqdisk': ('DiskBBQ+IK 复合稳定性', 12, 'jina+IK', False),
+    # sift 家族：bbq 档走 SWITCH_ARMS（同一份基座 + vector_index_type）；DiskBBQ 与
+    # OpenSearch 三臂是独立口径，各自成名。est 取自 20261202/03 实测
+    # （sift1m 单场 6~7min，含部署与 recall 探针）；OS 建 on_disk 更慢，估到 12~14。
+    'sift1m-bbqdisk': ('SIFT 1M · DiskBBQ', 9, 'SIFT', False),
+    'sift1m-os':      ('SIFT 1M · OS lucene hnsw', 12, 'SIFT', False),
+    'sift1m-os-bbq':  ('SIFT 1M · OS lucene 32x', 12, 'SIFT', False),
+    'sift1m-os-disk': ('SIFT 1M · OS faiss on_disk 32x', 14, 'SIFT', False),
     'nested':   ('nested', 35, None),
     'ds-g1920': ('1920 维', 56, 'GIST'),
     'ds-j2048': ('2048 维', 49, 'jina'),
@@ -437,6 +444,8 @@ TRACK_GROUPS = [('ds', '维度扫描 ds-*（两套数据集：jina 系 / GIST �
                 ('geo', 'geonames（基座 / upsert 对比）'),
                 ('vector', '向量 hnsw / hv1024 / hv1024x 家族'), ('nested', 'nested')]
 BASE_GROUP = {'geo': 'geo', 'geonames-upsert': 'geo', 'hnsw': 'vector', 'sift1m': 'vector',
+              'sift1m-bbqdisk': 'vector', 'sift1m-os': 'vector',
+              'sift1m-os-bbq': 'vector', 'sift1m-os-disk': 'vector',
               'hvik-bbqdisk': 'vector',
               'hv1024': 'vector', 'hv1024x': 'vector', 'hv1024x-bbqdisk': 'vector',
               'hv1024x-os': 'vector', 'hv1024x-os-bbq': 'vector',
@@ -470,6 +479,7 @@ SWITCH_ARMS = (
     ('geo-snap-enc', 'geo', {'snapshot': 'enc_s3', 'encrypted': True}, 1.2, 'easysearch'),
     ('hv1024x-int8', 'hv1024x', {'quant': 'int8_hnsw'}, 1.0, None),
     ('hv1024x-bbq', 'hv1024x', {'quant': 'bbq_hnsw'}, 1.0, None),
+    ('sift1m-bbq', 'sift1m', {'quant': 'bbq_hnsw'}, 1.0, None),
 )
 
 
