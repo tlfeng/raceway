@@ -34,6 +34,66 @@ import re
 IDX = ("benchmark-result-env", "benchmark-result-race", "benchmark-result-metric")
 
 
+def mapping_delta(live_props, want_props):
+    """(现网 properties, 模板 properties) → (待补的嵌套 properties, 类型冲突 [(列, 现网, 模板)])
+
+    只做加法。类型不同不碰：Easysearch/ES 不允许就地改字段类型，硬来要 reindex，
+    那会重写历史数据 —— 必须人来决定（删索引重建或改列名）。
+    """
+    add, conflict = {}, []
+    for name, spec in (want_props or {}).items():
+        got = (live_props or {}).get(name)
+        if not isinstance(spec, dict):
+            continue
+        if got is None:
+            add[name] = spec
+            continue
+        if not isinstance(got, dict):
+            conflict.append((name, type(got).__name__, spec.get('type')))
+            continue
+        if got.get('type') != spec.get('type'):
+            conflict.append((name, got.get('type'), spec.get('type')))
+            continue
+        if isinstance(spec.get('properties'), dict):
+            sub, subc = mapping_delta(got.get('properties') or {}, spec['properties'])
+            conflict += [('%s.%s' % (name, c[0]), c[1], c[2]) for c in subc]
+            if sub:
+                node = add.setdefault(name, dict(spec))
+                node['properties'] = sub
+    return add, conflict
+
+
+def sync_mapping(es, idx, template, auth, insecure):
+    """补齐既有索引缺的列。返回 (补了几列, 说明文字)；索引不存在时不动、交给模板。"""
+    try:
+        live = post('%s/%s/_mapping' % (es, idx), b'', auth, insecure,
+                    'application/json', 'GET')
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return 0, '索引尚不存在，按模板创建'
+        raise
+    props = {}
+    if isinstance(live, dict):
+        for v in live.values():
+            p = ((v or {}).get('mappings') or {}).get('properties')
+            if isinstance(p, dict):
+                props = p
+                break
+    want = ((template or {}).get('template', {}).get('mappings', {}) or {}).get('properties', {})
+    add, conflict = mapping_delta(props, want)
+    if conflict:
+        raise ValueError('mapping 类型冲突（不自动改类型，需人工 reindex 或换列名）: %s'
+                         % ', '.join('%s: 现网 %s vs 模板 %s' % c for c in conflict))
+    if not add:
+        return 0, '无新增列'
+    body = json.dumps({'properties': add}, ensure_ascii=False).encode('utf-8')
+    resp = post('%s/%s/_mapping' % (es, idx), body, auth, insecure,
+                'application/json', 'PUT')
+    if not isinstance(resp, dict) or resp.get('acknowledged') is not True:
+        raise ValueError('_mapping 未确认成功: %r' % (resp,))
+    return len(add), '补齐缺列 %s' % ', '.join(sorted(add))
+
+
 def flatten_fields(template):
     """从 index template 里取出映射为 flattened 的字段名。
 
@@ -262,7 +322,7 @@ def main():
     ap.add_argument("--insecure", action="store_true")
     ap.add_argument("--only", default=",".join(IDX))
     ap.add_argument("--batch", type=int, default=1000)
-    ap.add_argument("--drop", action="store_true", help="先删除三张索引（mapping 变更时必需）")
+    ap.add_argument("--drop", action="store_true", help="先删除三张索引（改字段类型时必需；只加新列不需要，会自动补齐）")
     args = ap.parse_args()
     # 凭据优先取 RACEWAY_AUTH：控制台通过 stdin 的 JSON 信封注入（见 bench-compose
     # 的 APPLY_BOOTSTRAP），避免口令出现在远端 ps 的 argv 里。
@@ -283,6 +343,15 @@ def main():
         print("入库预检失败（未发送任何请求）: %s" % exc, file=sys.stderr)
         return 2
     print("预检通过: %s" % {idx: len(snapshots[idx]) for idx in want})
+    # mapping 漂移补齐（--drop 时不必做：索引马上要重建，模板自然生效）
+    if not args.drop:
+        try:
+            for idx in want:
+                n, why = sync_mapping(args.es, idx, templates[idx], args.auth, args.insecure)
+                print("mapping[%s]: %s" % (idx, why))
+        except (ValueError, urllib.error.HTTPError, OSError) as exc:
+            print("mapping 对齐失败，未发送任何文档: %s" % exc, file=sys.stderr)
+            return 1
     if args.drop:
         print("删除所选索引: %s" % ", ".join(want))
         for idx in want:
