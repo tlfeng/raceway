@@ -1,0 +1,52 @@
+{
+  "name": "write-only",
+  "default": true,
+  "description": "Index 1M 1024-dim vectors + IK text, force-merge to 1 segment per shard",
+  "schedule": [
+    { "operation": { "operation-type": "delete-index" } },
+    { "operation": { "operation-type": "create-index", "settings": {{index_settings | default({}) | tojson}} } },
+    { "operation": { "operation-type": "cluster-health", "request-params": { "wait_for_status": "green" }, "retry-until-success": true } },
+    {
+      "name": "index-append",
+      "operation": { "operation-type": "bulk", "bulk-size": {{bulk_size | default(500)}}, "ingest-percentage": {{ingest_percentage | default(100)}} },
+      "warmup-time-period": {{bulk_warmup | default(40)}},
+      "clients": {{bulk_indexing_clients | default(8)}}
+    },
+    { "name": "refresh-after-index", "operation": { "operation-type": "refresh", "request-timeout": 1200, "include-in-reporting": true } },
+    {
+      "name": "force-merge",
+      "operation": { "operation-type": "force-merge", "mode": "polling", "max-num-segments": {{max_num_segments | default(1)}}, "request-timeout": 7200, "include-in-reporting": false }
+    },
+    { "name": "refresh-after-force-merge", "operation": "refresh" },
+    {
+      "name": "wait-until-merges-finish",
+      "operation": { "operation-type": "index-stats", "index": "_all", "condition": { "path": "_all.total.merges.current", "expected-value": 0 }, "retry-until-success": true, "include-in-reporting": false }
+    },
+    {
+      "name": "wait-for-single-segment",
+      "operation": { "operation-type": "index-stats", "index": "vectors",
+        "condition": { "path": "_all.total.segments.count", "expected-value": {{expected_segments | default(number_of_shards | default(3))}} },
+        "retries": 120, "retry-wait-period": 5, "retry-on-error": true, "include-in-reporting": false }
+    }
+  ]
+},
+{
+  "name": "query-only",
+  "description": "ANN + IK text queries against the pre-built index; steady soak block gated by track-params steady_seconds (P2/P3/P4), optional append pressure gated by steady_bulk, filtered kNN gated by filtered_knn",
+  "schedule": [
+    { "name": "knn-search-10-100", "operation": "knn-search-10-100", "warmup-iterations": 100, "iterations": 1000 },
+    { "name": "knn-search-100-1000", "operation": "knn-search-100-1000", "warmup-iterations": 100, "iterations": 1000 },
+    { "name": "ik-match", "operation": "ik-match", "warmup-iterations": 100, "iterations": 1000 }{% if filtered_knn is defined and filtered_knn %},
+    { "name": "knn-filtered", "operation": "knn-filtered", "warmup-iterations": 100, "iterations": 1000 },
+    { "name": "knn-filtered-deep", "operation": "knn-filtered-deep", "warmup-iterations": 100, "iterations": 1000 }{% endif %}{% if steady_seconds is defined and steady_seconds %},
+    {
+      "parallel": {
+        "tasks": [
+          { "name": "steady-knn", "operation": "knn-search-10-100", "warmup-time-period": 30, "time-period": {{steady_seconds}}, "clients": {{steady_knn_clients | default(24)}} },
+          { "name": "steady-ik", "operation": "ik-match", "warmup-time-period": 30, "time-period": {{steady_seconds}}, "clients": {{steady_ik_clients | default(8)}} }{% if steady_bulk is defined and steady_bulk %},
+          { "name": "steady-bulk", "operation": { "operation-type": "bulk", "bulk-size": {{steady_bulk_size | default(500)}}, "ingest-percentage": {{steady_bulk_pct | default(25)}} }, "warmup-time-period": 30, "clients": {{steady_bulk_clients | default(4)}} }{% endif %}
+        ]
+      }
+    }{% endif %}
+  ]
+}

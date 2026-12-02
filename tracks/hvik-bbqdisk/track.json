@@ -1,0 +1,16 @@
+{% import "rally.helpers" as rally with context %}
+{
+  "version": 2,
+  "description": "DiskBBQ (bbq_disk) 1024-dim vectors + IK-analyzed Chinese text, 1M docs, separated write/query with segment gate; steady soak block gated by track-params steady_minutes",
+  "indices": [ { "name": "vectors", "body": "index.json" } ],
+  "corpora": [
+    {
+      "name": "dense-vector-1024-ik",
+      "documents": [
+        { "source-file": "documents-hvik.json", "document-count": 1000000, "uncompressed-bytes": 22388268774 }
+      ]
+    }
+  ],
+  "operations": [ {{ rally.collect(parts="operations/*.json") }} ],
+  "challenges": [ {{ rally.collect(parts="challenges/*.json") }} ]
+}

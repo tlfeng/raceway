@@ -35,6 +35,7 @@ conf-*.conf
 tracks/**/documents-*
 tracks/**/*.offset
 tracks/**/queries.json
+tracks/**/queries-ik.json
 tracks/**/queries*.jsonl
 tracks/**/truth.jsonl
 # full.json 默认是派生产物（write-only + query-only → derive_full_challenge 现生成），

@@ -251,7 +251,7 @@ track_params() { # <id> [engine] → esrally --track-params（空 = 不传；eng
   local b; b=$(track_base "$1")
   local p=""
   case "$b" in
-    geo|nested|hv1024|geonames-upsert|hnsw|sift1m) p="number_of_shards:${SHARDS:-3},number_of_replicas:${REPLICAS:-0}";;
+    geo|nested|hv1024|geonames-upsert|hnsw|hvik-bbqdisk|sift1m) p="number_of_shards:${SHARDS:-3},number_of_replicas:${REPLICAS:-0}";;
   esac
   # 压缩档与 source_reuse：索引级设置，走 --track-params（标量，无逗号，rally 2.12 解析可靠），
   # 由 index.json 的条件块写入 settings（{% if index_codec is defined %} /
@@ -309,6 +309,19 @@ track_params() { # <id> [engine] → esrally --track-params（空 = 不传；eng
   # 但该臂会静默跑成 hnsw 基座（"int8 跑过"其实跑的是 fp32）。
   local q; q=$(track_quant "$1")
   [ -n "$q" ] && p="${p:+$p,}vector_index_type:$q"
+  # hvik-bbqdisk：DiskBBQ+IK 稳定性赛道（2026-11-26 diskbbq-ik 方案）。
+  # 分片口径已进上面基座 case（吃 SHARDS/REPLICAS 旋钮）；这里补稳态/过滤/对照臂旋钮——
+  # 不传 = 纯基线（P1）；HVIK_STEADY_SEC=86400+HVIK_STEADY_BULK=true = 24h 长稳（P2/P3）；
+  # ⚠️ esrally time-period 单位是秒：24h=86400，72h=259200，P4 故障档 28800。
+  # HVIK_VTYPE=bbq_hnsw|hnsw|int8_hnsw = 对照臂（index.json 条件块决定 m/efC 是否写入）。
+  if [ "$1" = "hvik-bbqdisk" ]; then
+    [ -n "${HVIK_STEADY_SEC:-}" ] && p="${p:+$p,}steady_seconds:${HVIK_STEADY_SEC}"
+    [ -n "${HVIK_STEADY_BULK:-}" ] && p="${p:+$p,}steady_bulk:${HVIK_STEADY_BULK},steady_bulk_clients:${HVIK_STEADY_BULK_CLIENTS:-4},steady_bulk_pct:${HVIK_STEADY_BULK_PCT:-25}"
+    [ -n "${HVIK_STEADY_KNN_CLIENTS:-}" ] && p="${p:+$p,}steady_knn_clients:${HVIK_STEADY_KNN_CLIENTS}"
+    [ -n "${HVIK_STEADY_IK_CLIENTS:-}" ] && p="${p:+$p,}steady_ik_clients:${HVIK_STEADY_IK_CLIENTS}"
+    [ -n "${HVIK_FILTERED:-}" ] && p="${p:+$p,}filtered_knn:${HVIK_FILTERED}"
+    [ -n "${HVIK_VTYPE:-}" ] && p="${p:+$p,}vector_index_type:${HVIK_VTYPE}"
+  fi
   echo "$p"; }
 
 # 压缩/存储参数的**静默失效**守卫：定版 index.json 里必须有对应条件块。

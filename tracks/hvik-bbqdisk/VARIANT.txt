@@ -1,0 +1,80 @@
+hvik-bbqdisk 赛道 —— DiskBBQ 向量 + IK 中文文本 复合负载（稳定性主赛道）
+════════════════════════════════════════════════════════════════════════════
+
+基座血统:  hv1024x-bbqdisk（bbq_disk 1024 维，hvdisk-20261104-213301 campaign 上
+           EZ 2.5.1-3045 / ES 9.5.6 全 VALID）派生：新增 IK 文本字段与复合负载。
+索引名:    vectors；3 分片 0 副本（基线口径，SHARDS/REPLICAS 可参数覆盖）；
+           _source excludes ["emb"]（与 hv1024x 家族写/存储口径对齐，不跨族比绝对值）。
+
+mapping:
+  docid    keyword
+  emb      dense_vector 1024 dot_product, index_options.type={{vector_index_type|default('bbq_disk')}}
+           （非 bbq_disk 臂才写 m=32/ef_construction=100，bbq_disk 只收 type——
+            与 hv1024x-bbqdisk 的 index.json 一致）
+  title    text  ik_max_word → ik_smart（写入/检索两套切词）
+  content  text  ik_max_word → ik_smart（ik-match 操作的检索目标）
+  cat      keyword（20 类，filtered_knn 探针用）
+
+语料:      documents-hvik.json（documents-jina-float.json 逐行派生 + 确定性中文文本，
+           生成器 tools/make-hvik-corpus.py，种子 42 可复现；语料不进 git，
+           HV_CORPUS_IK 环境变量指向产物，prepare_track_corpus 新分支做软链）
+查询集:    queries.json    官方 jina 查询集前 2000 条（kNN，与 hv1024 系 recall 真值同口径）
+           queries-ik.json 2000 条中文 match 查询（生成器从语料词表确定性采样）
+
+四类查询操作（operations/default.json）:
+  knn-search-10-100 / knn-search-100-1000   与 hv1024x 同口径（body.size=k）
+  ik-match                                  content match 查询（ik_smart 检索切词）
+  knn-filtered / knn-filtered-deep          kNN + cat term 过滤探针——3.0 若不支持
+                                            knn 内嵌 filter，经 track-params
+                                            filtered_knn:true 选通后才进负载；P0 冒烟
+                                            （tools/smoke-ik-bbqdisk.sh）先探测定去留
+
+challenges（challenges/default.json，同文件两挑战，hv1024x-bbqdisk 同构）:
+  write-only   bulk 500×8c → refresh → force-merge 1 段/分片 → 等合并 + 段数卡点
+               （expected_segments 默认随 number_of_shards）
+  query-only   短查询段（warmup 100 + 1000 迭代）；三个参数门控块——
+               steady_minutes>0  → parallel 稳态块：steady-knn ×24c + steady-ik ×8c
+                                   跑 steady_minutes 分钟（P2/P3 长稳/P4 故障注入载体）
+               steady_bulk:true  → 稳态块加 steady-bulk ×4c（语料循环回灌，索引增长，
+                                   写读长期并存 + 自然 merge 压力；磁盘增长见方案 §5.3）
+               filtered_knn:true → 短查询段加 knn-filtered 两档
+  说明: derive_full_challenge 是括号配平的原文切分（非 json.loads），Jinja 条件块
+        原样存活 → run-bench 的 full race（wq 相位）无需改动即可承载稳态门控。
+
+参数旋钮（vm-bench-lib.sh track_params 的 hvik 分支，见方案 §4.2 patch 4）:
+  SHARDS / REPLICAS          分片/副本（基线 3/0；长稳 12/1）
+  HVIK_STEADY_MIN            steady_minutes（不传=纯基线；1440=24h；4320=72h）
+  HVIK_STEADY_BULK           steady_bulk（true=稳态追加写）
+  HVIK_STEADY_BULK_CLIENTS / HVIK_STEADY_KNN_CLIENTS / HVIK_STEADY_IK_CLIENTS
+  HVIK_FILTERED              filtered_knn（true=过滤 kNN 进负载）
+  HVIK_VTYPE                 vector_index_type（对照臂 bbq_hnsw/hnsw/int8_hnsw）
+  HV_CORPUS_IK               语料路径（run-bench prepare 阶段软链）
+  TIMEOUT_HVIK_W / TIMEOUT_HVIK_Q  写/查相位超时（基线 14400/5400；长稳按
+                               steady_minutes+余量覆盖）
+
+编排 id:   run-bench.sh WHAT_ARGS/TRACKS case 各加一行 `hvik-bbqdisk`（patch 1/2）；
+           prepare_track_corpus 加 documents-hvik.json 分支（patch 3）；
+           prepare_queries 维度断言 case 加 hvik-bbqdisk（patch 4）；
+           对照臂不另开 id：同一赛道 id + HVIK_VTYPE=bbq_hnsw|hnsw|int8_hnsw 旋钮
+           （track_params patch 5 选通 vector_index_type），campaign 前缀区分场次。
+
+预验记录（2026-11-25，esrally 2.13.0 / 2000 条派生语料）:
+  esrally info 基线 SUCCESS；
+  esrally info --track-params="steady_minutes:1440,steady_bulk:true,filtered_knn:true"
+    → query-only 展开 3 短查 + knn-filtered ×2 + parallel(36c: knn24/ik8/bulk4) SUCCESS；
+  esrally info --track-params="number_of_shards:12,number_of_replicas:1,vector_index_type:bbq_hnsw"
+    → SUCCESS（对照臂 mapping 渲染正常）；
+  vm-bench-lib.sh derive_full_challenge 对本目录实跑 DERIVE-OK，full.json 写段+查段+稳态块齐全，
+  Jinja 条件块原样存活（括号配平切分与 json 无关，实测无感）。
+
+⚠ 定版前三件事:
+  1. make-hvik-corpus.py --patch-track track.json 回填 document-count /
+     uncompressed-bytes（track.json 里现在是占位 0，rally 会断言字节数）；
+  2. esrally info --track-path=<本目录> --challenge=write-only/query-only 各过一遍
+     （tracks/README 规矩）；
+  3. IK 3.0.0 插件就绪后再跑（P0 冒烟，方案 §4.1）。
+
+台账（2026-11-25）:
+  方案: /testing/diskbbq-ik-stability-20261125/PLAN-diskbbq-ik-stability.md
+  先验: hvdisk-20261104-213301 RACES.md —— bbq_disk 纯向量链路全 VALID（每场 ~10min），
+        IK 字段的增量成本由本赛道 P1 基线首次量化。

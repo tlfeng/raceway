@@ -1,0 +1,28 @@
+{
+  "settings": {
+    "index": {
+      "number_of_shards": "{{number_of_shards | default(3)}}",
+      "number_of_replicas": "{{number_of_replicas | default(0)}}"
+    }
+  },
+  "mappings": {
+    "dynamic": "false",
+    "_source": {
+      "excludes": ["emb"]
+    },
+    "properties": {
+      "docid": { "type": "keyword" },
+      "emb": {
+        "type": "dense_vector", "dims": 1024,
+        "index": true, "similarity": "dot_product",
+        "index_options": {
+          "type": "{{vector_index_type | default('bbq_disk')}}"{% if vector_index_type is defined and vector_index_type != 'bbq_disk' %},
+          "m": 32, "ef_construction": 100{% endif %}
+        }
+      },
+      "title":   { "type": "text", "analyzer": "ik_max_word", "search_analyzer": "ik_smart" },
+      "content": { "type": "text", "analyzer": "ik_max_word", "search_analyzer": "ik_smart" },
+      "cat":     { "type": "keyword" }
+    }
+  }
+}
