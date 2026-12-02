@@ -755,6 +755,22 @@ api_creds() { # [engine] —— 输出 user:pass
   fi
 }
 
+# 作废 ip.txt 第 4 列的已装标记（只动目标引擎的节点行）。
+# ensure_engine 把这一列当部署状态单一事实来源，而 ibs 在失败路径上不会回滚它：
+# 标记说谎时重试会跳过部署 → 同一故障原地重演。清掉列即可让下一趟真的重部署。
+invalidate_install_marker() { # [engine]
+  local eng="${1:-$ENGINE_NAME}" f="$IBS_ROOT/configs/ip.txt" ip before after
+  [ -f "$f" ] || return 0
+  before=$(cat "$f")
+  for ip in "${VM_IPS[@]}"; do
+    awk -v ip="$ip" 'BEGIN{OFS=" "} $1==ip{if(NF>3){$4="";sub(/[ \t]+$/,"")} } {print}' \
+      "$f" > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f"
+  done
+  after=$(cat "$f")
+  [ "$before" = "$after" ] || log "  已作废 $eng 的部署标记（ip.txt 第 4 列），下一趟会重部署"
+  return 0
+}
+
 # 确保引擎已安装且 build 正确。以 ip.txt 第4列完整 build 号为部署状态单一事实来源
 # （REST 只报 version core，无法区分 build 号 → live 探测对 build 差异必然漏判）。
 ensure_engine() { # <engine>
@@ -1734,12 +1750,12 @@ run_field() { # <conf_idx> <track> <round> <seq> [attempt]
   fi
 
   # 3) 冷启动 + 集群卡点（含端口属主）+ 堆/核断言
-  ibs_wipe2 "$eng" || { echo "| $fid | COLD-START-FAIL | precheck=$PCTAG | - |" >> "$RACES"; PROGSTEP "[$seq] $fid COLD-START-FAIL"; return 1; }
+  ibs_wipe2 "$eng" || { echo "| $fid | COLD-START-FAIL | precheck=$PCTAG | - |" >> "$RACES"; PROGSTEP "[$seq] $fid COLD-START-FAIL"; invalidate_install_marker "$eng"; return 1; }
   ibs_ready_wait "$eng" "$CLUSTER_WAIT_SEC" "$CAMP_DIR/logs/ibs-ready-$fid.log" || {
     echo "| $fid | CLUSTER-NOT-READY | precheck=$PCTAG | - |" >> "$RACES"
-    PROGSTEP "[$seq] $fid CLUSTER-NOT-READY（logs/ibs-ready-$fid.log）"; return 1; }
-  heap_assert "$eng" "$HEAP" "$(eng_dir_of "$eng")" "$(svc2_of "$eng")" || { echo "| $fid | HEAP-ASSERT-FAIL | precheck=$PCTAG | - |" >> "$RACES"; PROGSTEP "[$seq] $fid HEAP-ASSERT-FAIL（实际堆≠声明 heap:$HEAP）"; return 1; }
-  cpu_affinity_assert "$eng" || { echo "| $fid | CPU-ASSERT-FAIL | precheck=$PCTAG | - |" >> "$RACES"; PROGSTEP "[$seq] $fid CPU-ASSERT-FAIL"; return 1; }
+    PROGSTEP "[$seq] $fid CLUSTER-NOT-READY（logs/ibs-ready-$fid.log）"; invalidate_install_marker "$eng"; return 1; }
+  heap_assert "$eng" "$HEAP" "$(eng_dir_of "$eng")" "$(svc2_of "$eng")" || { echo "| $fid | HEAP-ASSERT-FAIL | precheck=$PCTAG | - |" >> "$RACES"; PROGSTEP "[$seq] $fid HEAP-ASSERT-FAIL（实际堆≠声明 heap:$HEAP）"; invalidate_install_marker "$eng"; return 1; }
+  cpu_affinity_assert "$eng" || { echo "| $fid | CPU-ASSERT-FAIL | precheck=$PCTAG | - |" >> "$RACES"; PROGSTEP "[$seq] $fid CPU-ASSERT-FAIL"; invalidate_install_marker "$eng"; return 1; }
 
   # 3b) 加密就绪门（按引擎）：
   #     Easysearch — 全集群 encryption status 无 UNAVAILABLE/INCONSISTENT 且有 READY

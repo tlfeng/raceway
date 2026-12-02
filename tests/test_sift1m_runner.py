@@ -533,5 +533,57 @@ class TestIndexSizeCaliber(unittest.TestCase):
                       '写入处没接 sidecar 的 index_size')
 
 
+
+class TestStaleInstallMarker(unittest.TestCase):
+    """ip.txt 第 4 列是 ensure_engine 的部署状态单一事实来源，它说谎时必须作废。
+
+    现场（20261203 第 6 场 os390-sift1m-os-bbq-r1）：ibs 部署在 admin bootstrap 处失败，
+    但标记已写成 3.9.0 且节点上 bin 仍在 → ensure_engine 判定"已装且版本正确"直接返回，
+    try2/try3 跳过部署去连半死集群，三次重试原地撞同一堵墙。
+    """
+
+    FIXTURE = ('10.0.0.1  10.0.0.1  control-host\n'
+               '10.10.10.224 10.10.10.224 opensearch-0001 3.9.0\n'
+               '10.10.10.225 10.10.10.225 opensearch-0002 3.9.0\n')
+
+    def _run(self, ips, engine='opensearch'):
+        # fixture 走环境变量传进去：这里的字符串要经 ssh + heredoc + bash 三层，
+        # 内嵌引号会被逐层吃掉（本轮已踩过两次），不再制造第四层
+        script = ('IBS_ROOT="$PWD"; mkdir -p "$IBS_ROOT/configs"\n'
+                  'printf "%s" "$FIXTURE" > "$IBS_ROOT/configs/ip.txt"\n'
+                  'VM_IPS=(' + ' '.join(ips) + ')\n'
+                  'log() { echo "LOG: $*"; }\n'
+                  + runner_function('invalidate_install_marker')
+                  + 'invalidate_install_marker ' + engine + '\n'
+                  'cat "$IBS_ROOT/configs/ip.txt"')
+        p = bash_run(script, env_extra={'FIXTURE': self.FIXTURE})
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        return p.stdout
+
+    def test_marker_cleared_for_all_listed_nodes(self):
+        out = self._run(['10.10.10.224', '10.10.10.225'])
+        self.assertNotIn('3.9.0', out, '目标节点的标记没清 → 重试仍会跳过部署')
+        self.assertIn('control-host', out, '控制机行不该被动')
+        self.assertIn('opensearch-0001', out, '主机名列是 uninstall 解析角色的依据，不能一起抹掉')
+        self.assertIn('已作废', out, '不作废也得留痕，否则下一个人只能对着 ip.txt 猜')
+
+    def test_only_listed_nodes_are_cleared(self):
+        """同 ip.txt 可能挂着别的引擎行：没进 VM_IPS 的不许动。"""
+        out = self._run(['10.10.10.224'])
+        cleared, untouched = out.split('opensearch-0002')
+        self.assertNotIn('3.9.0', cleared, '被点名的节点应清掉')
+        self.assertIn('3.9.0', untouched, '未列入 VM_IPS 的节点不该被清')
+
+    def test_readiness_gates_invalidate_the_marker(self):
+        """四个"装出来的东西不对"的卡点都必须作废标记 —— 漏一个就还有一类原地死循环。"""
+        src = open(os.path.join(ROOT, 'run-bench.sh'), encoding='utf-8').read()
+        for tag in ('CLUSTER-NOT-READY', 'COLD-START-FAIL', 'HEAP-ASSERT-FAIL',
+                    'CPU-ASSERT-FAIL'):
+            line = [l for l in src.splitlines() if tag in l and 'return 1' in l]
+            self.assertTrue(line, '找不到 %s 的失败分支' % tag)
+            self.assertIn('invalidate_install_marker', line[0],
+                          '%s 失败后没作废标记' % tag)
+
+
 if __name__ == '__main__':
     unittest.main()
