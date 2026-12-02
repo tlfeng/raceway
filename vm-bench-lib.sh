@@ -191,7 +191,8 @@ track_availability_table() {
   local _t _d
   for _t in geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc geonames-upsert hnsw hv1024 nested \
             hv1024x hv1024x-int8 hv1024x-bbq hv1024x-codec-zstd-sr \
-            hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk sift1m; do
+            hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk sift1m \
+            hvik-bbqdisk; do
     _d=$(track_dir "$_t" 2>/dev/null || echo "");   # 变体与基座同目录（压缩/量化走 params）
     if [ -n "$_d" ] && [ -f "$_d/track.json" ]; then
       printf '  %s %-24s %s\n' "✔" "$_t" "$_d"

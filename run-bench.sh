@@ -96,6 +96,9 @@ raceway · 压测编排入口（用法页）
   hv1024x-codec-zstd-sr  1024 维四臂 · ZSTD+复用源    同上（index_codec=ZSTD + source_reuse）仅 Easysearch
   hv1024x-bbqdisk        1024 维 ES 8.x · BBQ+磁盘化  tracks/hv1024x-bbqdisk（bbq_disk index_options）
   sift1m                 128 维 SIFT 100 万向量      tracks/sift1m（ann-benchmarks 语料；SIFT_PCT 缩量）
+  hvik-bbqdisk           1024 维 DiskBBQ + IK 中文文本复合稳定性  tracks/hvik-bbqdisk
+                         （向量+ik_max_word/ik_smart+cat 同索引；HVIK_STEADY_SEC 开长稳，
+                          HVIK_FILTERED 开 filtered kNN，HVIK_VTYPE 开对照臂；不传=纯基线）
   upsert / geonames-upsert  geonames upsert/update 对比  tracks/geonames-upsert（doc_as_upsert 三段流）
   <赛道>-codec-<def|zstd|bc>[-sr]                    压缩变体（走 --track-params，不另存目录）
   gdef / gzstd / gbc      上面几个压缩变体的历史别名
@@ -235,7 +238,7 @@ else
 fi
 
 if [ "$WHAT" = list ]; then
-  echo "可用赛道: geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc gdef gzstd gbc hnsw hv1024 nested hv1024x hv1024x-int8 hv1024x-bbq hv1024x-codec-zstd-sr hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk sift1m geonames-upsert codec both all ds"
+  echo "可用赛道: geo geo-enc geo-snap geo-snap-enc geo-lite geo-lite-enc geo-write geo-write-enc gdef gzstd gbc hnsw hv1024 nested hv1024x hv1024x-int8 hv1024x-bbq hv1024x-codec-zstd-sr hv1024x-bbqdisk hv1024x-os hv1024x-os-bbq hv1024x-os-disk sift1m hvik-bbqdisk geonames-upsert codec both all ds"
   echo "  单跑某个压缩变体：<赛道>-codec-<def|zstd|bc>[-sr]（如 geo-codec-zstd-sr、geo-codec-bc）"
   echo
   echo "赛道 → 定义目录 → 现在能不能跑："
