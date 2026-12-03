@@ -355,6 +355,48 @@ function ComposeView({ boot, form, setForm, schedBox, setSchedBox, outBox, setOu
 
   const tracks = boot.tracks || [];
   const baseTracks = useMemo(() => tracks.filter((t) => !t.variant), [tracks]);
+  // 数据集族：六个 mapping 档在页面上合成**一个赛道条目**，渲染在它所属分组里、
+  // 与其他赛道平级；对内是「引擎行 × mapping 列」的网格，不是另起一张卡。
+  const familyCards = useMemo(() => {
+    const m = {};
+    (boot.families || []).forEach((f) => { m[f.key] = f; });
+    return m;
+  }, [boot.families]);
+  const familyBlock = (f) => {
+    const all = f.rows.reduce((a, r) => a.concat(r.cells), []);
+    const selN = all.filter((c) => form.tracks.includes(c.name)).length;
+    const ests = all.map((c) => c.est).filter((n) => typeof n === 'number');
+    const estTxt = !ests.length ? '' : (Math.min.apply(null, ests) === Math.max.apply(null, ests)
+      ? '~' + ests[0] + 'min' : '~' + Math.min.apply(null, ests) + '–' + Math.max.apply(null, ests) + 'min');
+    return html`<div key=${f.key} class="track-block">
+      <div class="row" style="align-items:baseline;gap:8px">
+        <b>${f.label}</b>
+        <small class="muted">(${f.note} · ${all.length} 个口径 · ${estTxt})</small>
+        <span class="spacer"></span>
+        <small class="muted">已选 ${selN}/${all.length}</small>
+      </div>
+      <div style="display:grid;grid-template-columns:132px repeat(${f.columns.length},minmax(0,1fr));gap:6px 10px;margin:6px 0 0 16px;align-items:start">
+        <small class="muted">引擎 / mapping</small>
+        ${f.columns.map((c) => html`<small key=${c.key} class="muted">${c.label}</small>`)}
+        ${f.rows.map((r) => [
+          html`<span key=${r.key + '-h'} style="font-size:13px">${r.label}
+            <br /><small class="muted mono">${r.note}</small></span>`,
+          ...f.columns.map((c) => {
+            const cell = r.cells.find((x) => x.col === c.key);
+            if (!cell) return html`<small key=${r.key + '-' + c.key} class="muted">—</small>`;
+            return html`<label key=${cell.name} class="check-item"
+              title=${cell.name + ' · ' + cell.mapping + ' · ~' + cell.est + 'min'
+                + (cell.engines ? ' · 只支持 ' + cell.engines : '')}>
+              <input type="checkbox" checked=${form.tracks.includes(cell.name)}
+                onChange=${(e) => setForm((ff) => Object.assign({}, ff,
+                  { tracks: toggled(ff.tracks, cell.name, e.target.checked) }))} />
+              <span>${cell.mapping}<br /><small class="mono muted">${cell.name} · ~${cell.est}min</small></span>
+            </label>`;
+          }),
+        ])}
+      </div>
+    </div>`;
+  };
   const loadHist = async () => {
     setHist(undefined);
     const { j } = await getJSON('/api/history');
@@ -545,16 +587,32 @@ function ComposeView({ boot, form, setForm, schedBox, setSchedBox, outBox, setOu
       ${(boot.track_groups || []).map((g) => {
         const bases = baseTracks.filter((t) => t.group === g[0]);
         if (!bases.length) return null;
-        const groupNames = tracks.filter((t) => t.group === g[0]).map((t) => t.name);
-        const selN = groupNames.filter((n) => form.tracks.includes(n)).length;
+        // 计数按**条目**算（族算一条），否则 SIFT 六个口径会让分母比看得见的行多 5。
+        const famHere = (boot.families || []).filter((f) => f.rows.some((r) => r.cells.some(
+          (c) => (tracks.find((t) => t.name === c.name) || {}).group === g[0])));
+        const famCells = new Set();
+        famHere.forEach((f) => f.rows.forEach((r) => r.cells.forEach((c) => famCells.add(c.name))));
+        const plain = tracks.filter((t) => t.group === g[0] && !famCells.has(t.name)).map((t) => t.name);
+        const chosen = plain.filter((n) => form.tracks.includes(n)).length
+          + famHere.filter((f) => f.rows.some((r) => r.cells.some((c) => form.tracks.includes(c.name)))).length;
+        const total = plain.length + famHere.length;
+        // 族成员仍留在 bases 里参与排序，但只在**第一个**成员的位置渲染一次族条目，
+        // 其余成员跳过 —— 这样 SIFT 1M 落在它在向量组里本该在的位置，而不是浮在组外。
+        const seenFam = new Set();
         return html`
           <div key=${g[0]}>
             <div class="track-group">
               <button class="track-group-btn" onClick=${() => toggleGroup(g[0])}
                 title="整组勾选/清空">${g[1]}</button>
-              <span class="muted"> ${selN}/${groupNames.length}</span>
+              <span class="muted"> ${chosen}/${total}</span>
             </div>
             ${bases.map((b) => {
+              if (b.family) {
+                const f = familyCards[b.family];
+                if (!f || seenFam.has(b.family)) return null;
+                seenFam.add(b.family);
+                return familyBlock(f);
+              }
               const vs = tracks.filter((t) => t.base === b.name && t.variant && !t.switches);
               const arms = tracks.filter((t) => t.base === b.name && t.switches);
               return html`<div key=${b.name} class="track-block">

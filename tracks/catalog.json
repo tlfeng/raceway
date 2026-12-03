@@ -1,0 +1,360 @@
+{
+  "version": 1,
+  "note": "编排矩阵的唯一定义处。展示名/est/分组/数据集族都在这里；压缩变体与开关臂的执行细节仍在 vm-bench-lib.sh（这里只声明它们的 id 与开关值）。",
+  "codec": {
+    "tokens": [
+      "def",
+      "zstd",
+      "bc"
+    ],
+    "label": {
+      "def": "default(LZ4)",
+      "zstd": "ZSTD",
+      "bc": "best_compression"
+    },
+    "codec": {
+      "def": "default",
+      "zstd": "ZSTD",
+      "bc": "best_compression"
+    }
+  },
+  "groups": [
+    [
+      "ds",
+      "维度扫描 ds-*（两套数据集：jina 系 / GIST 系）"
+    ],
+    [
+      "geo",
+      "geonames（基座 / upsert 对比）"
+    ],
+    [
+      "vector",
+      "向量 hnsw / hv1024 / hv1024x 家族"
+    ],
+    [
+      "nested",
+      "nested"
+    ]
+  ],
+  "families": {
+    "sift1m": {
+      "label": "SIFT 1M",
+      "note": "1M × 128 float · l2",
+      "columns": [
+        {
+          "key": "float",
+          "label": "float hnsw"
+        },
+        {
+          "key": "quant",
+          "label": "量化 32x"
+        },
+        {
+          "key": "disk",
+          "label": "磁盘压缩"
+        }
+      ],
+      "rows": [
+        {
+          "key": "es",
+          "label": "ES / Easysearch",
+          "note": "dense_vector"
+        },
+        {
+          "key": "os",
+          "label": "OpenSearch",
+          "note": "knn_vector"
+        }
+      ]
+    }
+  },
+  "bases": {
+    "geo": {
+      "label": "geonames",
+      "est": 30,
+      "dataset": null,
+      "codec": true,
+      "dir": "tracks/geonames"
+    },
+    "geonames-upsert": {
+      "label": "geonames upsert/update",
+      "est": 40,
+      "dataset": "geonames",
+      "codec": false,
+      "dir": "tracks/geonames-upsert"
+    },
+    "hnsw": {
+      "label": "hnsw 2m",
+      "est": 25,
+      "dataset": null,
+      "codec": true,
+      "dir": "tracks/hnsw"
+    },
+    "hv1024": {
+      "label": "hv 1024 维",
+      "est": 30,
+      "dataset": null,
+      "codec": true,
+      "dir": "tracks/hv1024"
+    },
+    "hv1024x": {
+      "label": "hv1024x 四臂（1024 维）",
+      "est": 20,
+      "dataset": null,
+      "codec": true,
+      "dir": "tracks/hv1024x"
+    },
+    "hv1024x-bbqdisk": {
+      "label": "hv1024x ES bbq_disk",
+      "est": 20,
+      "dataset": null,
+      "codec": false,
+      "dir": "tracks/hv1024x-bbqdisk"
+    },
+    "hv1024x-os": {
+      "label": "1024 维 OS · lucene hnsw",
+      "est": 20,
+      "dataset": null,
+      "codec": false,
+      "dir": "tracks/hv1024x-os"
+    },
+    "hv1024x-os-bbq": {
+      "label": "1024 维 OS · BBQ(32x)",
+      "est": 20,
+      "dataset": null,
+      "codec": false,
+      "dir": "tracks/hv1024x-os-bbq"
+    },
+    "hv1024x-os-disk": {
+      "label": "1024 维 OS · on_disk(faiss)",
+      "est": 20,
+      "dataset": null,
+      "codec": false,
+      "dir": "tracks/hv1024x-os-disk"
+    },
+    "sift1m": {
+      "label": "SIFT 128 维 1M（l2_norm）",
+      "est": 12,
+      "dataset": "SIFT",
+      "codec": false,
+      "dir": "tracks/sift1m"
+    },
+    "hvik-bbqdisk": {
+      "label": "DiskBBQ+IK 复合稳定性",
+      "est": 12,
+      "dataset": "jina+IK",
+      "codec": false,
+      "dir": "tracks/hvik-bbqdisk"
+    },
+    "sift1m-bbqdisk": {
+      "label": "SIFT 1M · DiskBBQ",
+      "est": 9,
+      "dataset": "SIFT",
+      "codec": false,
+      "dir": "tracks/sift1m"
+    },
+    "sift1m-os": {
+      "label": "SIFT 1M · OS lucene hnsw",
+      "est": 12,
+      "dataset": "SIFT",
+      "codec": false,
+      "dir": "tracks/sift1m-os"
+    },
+    "sift1m-os-bbq": {
+      "label": "SIFT 1M · OS lucene 32x",
+      "est": 12,
+      "dataset": "SIFT",
+      "codec": false,
+      "dir": "tracks/sift1m-os"
+    },
+    "sift1m-os-disk": {
+      "label": "SIFT 1M · OS faiss on_disk 32x",
+      "est": 14,
+      "dataset": "SIFT",
+      "codec": false,
+      "dir": "tracks/sift1m-os"
+    },
+    "nested": {
+      "label": "nested",
+      "est": 35,
+      "dataset": null,
+      "codec": true,
+      "dir": "tracks/nested"
+    },
+    "ds-g1920": {
+      "label": "1920 维",
+      "est": 56,
+      "dataset": "GIST",
+      "codec": true,
+      "dir": "tracks/ds-g1920"
+    },
+    "ds-j2048": {
+      "label": "2048 维",
+      "est": 49,
+      "dataset": "jina",
+      "codec": true,
+      "dir": "tracks/ds-j2048"
+    },
+    "ds-j1024": {
+      "label": "1024 维",
+      "est": 35,
+      "dataset": "jina",
+      "codec": true,
+      "dir": "tracks/ds-j1024"
+    },
+    "ds-g960": {
+      "label": "960 维",
+      "est": 30,
+      "dataset": "GIST",
+      "codec": true,
+      "dir": "tracks/ds-g960"
+    },
+    "ds-j768": {
+      "label": "768 维",
+      "est": 26,
+      "dataset": "jina",
+      "codec": true,
+      "dir": "tracks/ds-j768"
+    },
+    "ds-j512": {
+      "label": "512 维",
+      "est": 21,
+      "dataset": "jina",
+      "codec": true,
+      "dir": "tracks/ds-j512"
+    },
+    "ds-j1536": {
+      "label": "1536 维",
+      "est": 44,
+      "dataset": "jina",
+      "codec": true,
+      "dir": "tracks/ds-j1536"
+    }
+  },
+  "arms": [
+    {
+      "id": "geo-enc",
+      "base": "geo",
+      "switches": {
+        "encrypted": true
+      },
+      "est_factor": 1.1,
+      "engines": "easysearch",
+      "dir": "tracks/geonames"
+    },
+    {
+      "id": "geo-snap",
+      "base": "geo",
+      "switches": {
+        "snapshot": "s3"
+      },
+      "est_factor": 1.15,
+      "engines": "easysearch",
+      "dir": "tracks/geonames"
+    },
+    {
+      "id": "geo-snap-enc",
+      "base": "geo",
+      "switches": {
+        "snapshot": "enc_s3",
+        "encrypted": true
+      },
+      "est_factor": 1.2,
+      "engines": "easysearch",
+      "dir": "tracks/geonames"
+    },
+    {
+      "id": "hv1024x-int8",
+      "base": "hv1024x",
+      "switches": {
+        "quant": "int8_hnsw"
+      },
+      "est_factor": 1.0,
+      "engines": null,
+      "dir": "tracks/hv1024x"
+    },
+    {
+      "id": "hv1024x-bbq",
+      "base": "hv1024x",
+      "switches": {
+        "quant": "bbq_hnsw"
+      },
+      "est_factor": 1.0,
+      "engines": null,
+      "dir": "tracks/hv1024x"
+    },
+    {
+      "id": "sift1m-bbq",
+      "base": "sift1m",
+      "switches": {
+        "quant": "bbq_hnsw"
+      },
+      "est_factor": 1.0,
+      "engines": null,
+      "dir": "tracks/sift1m"
+    }
+  ],
+  "group_of": {
+    "geo": "geo",
+    "geonames-upsert": "geo",
+    "hnsw": "vector",
+    "sift1m": "vector",
+    "sift1m-bbqdisk": "vector",
+    "sift1m-os": "vector",
+    "sift1m-os-bbq": "vector",
+    "sift1m-os-disk": "vector",
+    "hvik-bbqdisk": "vector",
+    "hv1024": "vector",
+    "hv1024x": "vector",
+    "hv1024x-bbqdisk": "vector",
+    "hv1024x-os": "vector",
+    "hv1024x-os-bbq": "vector",
+    "hv1024x-os-disk": "vector",
+    "nested": "nested",
+    "ds-g1920": "ds",
+    "ds-j2048": "ds",
+    "ds-j1024": "ds",
+    "ds-g960": "ds",
+    "ds-j768": "ds",
+    "ds-j512": "ds",
+    "ds-j1536": "ds"
+  },
+  "family_members": {
+    "sift1m": {
+      "family": "sift1m",
+      "row": "es",
+      "col": "float",
+      "mapping": "dense_vector"
+    },
+    "sift1m-bbq": {
+      "family": "sift1m",
+      "row": "es",
+      "col": "quant",
+      "mapping": "bbq_hnsw"
+    },
+    "sift1m-bbqdisk": {
+      "family": "sift1m",
+      "row": "es",
+      "col": "disk",
+      "mapping": "bbq_disk"
+    },
+    "sift1m-os": {
+      "family": "sift1m",
+      "row": "os",
+      "col": "float",
+      "mapping": "lucene hnsw"
+    },
+    "sift1m-os-bbq": {
+      "family": "sift1m",
+      "row": "os",
+      "col": "quant",
+      "mapping": "lucene 32x"
+    },
+    "sift1m-os-disk": {
+      "family": "sift1m",
+      "row": "os",
+      "col": "disk",
+      "mapping": "faiss on_disk 32x"
+    }
+  }
+}

@@ -269,8 +269,11 @@ func (s *server) nativeRaceDetail(w http.ResponseWriter, q url.Values) bool {
 		fmt.Sprintf("%s-wq.md", fid), fmt.Sprintf("%s-wq-race.json", fid),
 		fmt.Sprintf("%s-wq-sidecar.json", fid), fmt.Sprintf("%s-expected-tasks.json", fid),
 	} {
-		if _, ok := s.readFile(s.campPath(cid, path.Join("results", name))); ok {
-			artifacts = append(artifacts, name)
+		// 返回 campaign 内相对路径（含 results/）：前端把它直接喂 /api/logfile，
+		// 而 logfile 按 campaign 根解析，裸文件名会 404。
+		rel := path.Join("results", name)
+		if _, ok := s.readFile(s.campPath(cid, rel)); ok {
+			artifacts = append(artifacts, rel)
 		}
 	}
 	sendJSON(w, 200, map[string]any{

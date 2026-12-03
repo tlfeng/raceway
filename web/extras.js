@@ -483,7 +483,7 @@
                 <div key=${a} class="mono" style="font-size:12px">
                   <a href="#" style="text-decoration:none"
                     title="在日志页签打开 ${a}"
-                    onClick=${(e) => { e.preventDefault(); setLogFile(a); setSub('日志'); }}>${a}</a>
+                    onClick=${(e) => { e.preventDefault(); setLogFile(a); setSub('日志'); }}>${a.split('/').pop()}</a>
                 </div>`) : html`<div class="muted">（无）</div>`}
             </div>` : null}
             ${sub === '监控' && monitor ? html`<div>

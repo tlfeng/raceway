@@ -100,6 +100,24 @@ class RaceDetailTests(unittest.TestCase):
         self.root = tempfile.mkdtemp()
         self.st = make_state(self.root)
 
+    def test_artifacts_are_logfile_readable(self):
+        """产物给的是 campaign 内相对路径，前端拿它直接调 /api/logfile 必须能读到。
+
+        曾经只返回裸文件名（文件实际在 results/ 下），抽屉里点产物一律
+        "文件不存在或不可读" —— 这里钉住 artifacts 与 logfile 的路径口径一致。
+        """
+        d = write_campaign(self.root, 'art-camp',
+                           plan='a-geo-r1\tk1\tgeo\t1\trecall\t45\n')
+        with open(os.path.join(d, 'results', 'a-geo-r1-wq.md'), 'w', encoding='utf-8') as f:
+            f.write('# summary\nop bulk ok\n')
+        code, p = C.api_race_detail(self.st, 'art-camp', 'a-geo-r1')
+        self.assertEqual(code, 200)
+        self.assertIn('results/a-geo-r1-wq.md', p['artifacts'])
+        for rel in p['artifacts']:
+            code, lp = C.api_logfile(self.st, 'art-camp', rel, 100, '')
+            self.assertEqual(code, 200, '产物读不到: %s' % rel)
+            self.assertTrue(lp['lines'])
+
     def test_plan_races_progress(self):
         write_campaign(self.root, 'detail-camp',
                        plan='a-geo-r1\tk1\tgeo\t1\trecall\t45\n',

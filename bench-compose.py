@@ -60,6 +60,9 @@ from urllib.parse import parse_qs, urlparse
 Q = importlib.import_module('bench-queue')  # 文件名带连字符
 order_for_round = Q.order_for_round
 H = importlib.import_module('bench-history')  # 已入库历史覆盖（指标库 benchmark-result-race）
+# 编排矩阵的唯一定义在 tracks/catalog.json（加载/校验/对账见 bench-tracks.py）。
+# 这里只做实例化：页面上的每一格、展示名、est、族布局都从那份文件来，不再写死在代码里。
+T = importlib.import_module('bench-tracks')
 
 DEFAULT_ROOT = '/opt/raceway'
 DEFAULT_WHAT = 'ds'
@@ -409,51 +412,14 @@ def render_cars(cars, tag):
 # geonames-upsert 的 index.json 是**烘焙定值**（无 Jinja 条件块）→ 变体排了也会
 # 在起跑前被 track_assert_storage_params 挡下 —— 干脆不生成，别让用户排了再失败。
 # hvtp200k-2s/3s 有历史数据但 runner 无分支 → 干脆不进清单（能看不能排，见 CLI 报错文案）。
-BASE_TRACKS = {
-    'geo':      ('geonames', 30, None),
-    'geonames-upsert': ('geonames upsert/update', 40, 'geonames', False),
-    'hnsw':     ('hnsw 2m', 25, None),
-    'hv1024':   ('hv 1024 维', 30, None),
-    'hv1024x':  ('hv1024x 四臂（1024 维）', 20, None),
-    'hv1024x-bbqdisk': ('hv1024x ES bbq_disk', 20, None, False),
-    'hv1024x-os':      ('1024 维 OS · lucene hnsw', 20, None, False),
-    'hv1024x-os-bbq':  ('1024 维 OS · BBQ(32x)', 20, None, False),
-    'hv1024x-os-disk': ('1024 维 OS · on_disk(faiss)', 20, None, False),
-    'sift1m':   ('SIFT 128 维 1M（l2_norm）', 12, 'SIFT', False),
-    # est=12 取自 20261126 diskbbq-ik-p1 实测（3 场 11~12min）；第 4 位 False =
-    # 不支持压缩变体（index.json 没有 index_codec/source_reuse 条件块，
-    # track_assert_storage_params 会直接挡掉 hvik-bbqdisk-codec-*）。
-    'hvik-bbqdisk': ('DiskBBQ+IK 复合稳定性', 12, 'jina+IK', False),
-    # sift 家族：bbq 档走 SWITCH_ARMS（同一份基座 + vector_index_type）；DiskBBQ 与
-    # OpenSearch 三臂是独立口径，各自成名。est 取自 20261202/03 实测
-    # （sift1m 单场 6~7min，含部署与 recall 探针）；OS 建 on_disk 更慢，估到 12~14。
-    'sift1m-bbqdisk': ('SIFT 1M · DiskBBQ', 9, 'SIFT', False),
-    'sift1m-os':      ('SIFT 1M · OS lucene hnsw', 12, 'SIFT', False),
-    'sift1m-os-bbq':  ('SIFT 1M · OS lucene 32x', 12, 'SIFT', False),
-    'sift1m-os-disk': ('SIFT 1M · OS faiss on_disk 32x', 14, 'SIFT', False),
-    'nested':   ('nested', 35, None),
-    'ds-g1920': ('1920 维', 56, 'GIST'),
-    'ds-j2048': ('2048 维', 49, 'jina'),
-    'ds-j1024': ('1024 维', 35, 'jina'),
-    'ds-g960':  ('960 维', 30, 'GIST'),
-    'ds-j768':  ('768 维', 26, 'jina'),
-    'ds-j512':  ('512 维', 21, 'jina'),
-    'ds-j1536': ('1536 维', 44, 'jina'),
-}
-TRACK_GROUPS = [('ds', '维度扫描 ds-*（两套数据集：jina 系 / GIST 系）'),
-                ('geo', 'geonames（基座 / upsert 对比）'),
-                ('vector', '向量 hnsw / hv1024 / hv1024x 家族'), ('nested', 'nested')]
-BASE_GROUP = {'geo': 'geo', 'geonames-upsert': 'geo', 'hnsw': 'vector', 'sift1m': 'vector',
-              'sift1m-bbqdisk': 'vector', 'sift1m-os': 'vector',
-              'sift1m-os-bbq': 'vector', 'sift1m-os-disk': 'vector',
-              'hvik-bbqdisk': 'vector',
-              'hv1024': 'vector', 'hv1024x': 'vector', 'hv1024x-bbqdisk': 'vector',
-              'hv1024x-os': 'vector', 'hv1024x-os-bbq': 'vector',
-              'hv1024x-os-disk': 'vector', 'nested': 'nested'}
-# 压缩 token（与 vm-bench-lib.sh 的 track_compression 同一套）
-CODEC_TOKENS = ['def', 'zstd', 'bc']
-TOKEN_LABEL = {'def': 'default(LZ4)', 'zstd': 'ZSTD', 'bc': 'best_compression'}
-TOKEN_CODEC = {'def': 'default', 'zstd': 'ZSTD', 'bc': 'best_compression'}
+_CAT = T.load()
+BASE_TRACKS = _CAT.bases
+TRACK_GROUPS = _CAT.groups
+BASE_GROUP = _CAT.group_of
+# 压缩 token（与 vm-bench-lib.sh 的 track_compression 同一套），同样出自 catalog.json
+CODEC_TOKENS = _CAT.codec_tokens
+TOKEN_LABEL = _CAT.token_label
+TOKEN_CODEC = _CAT.token_codec
 # 变体 est 系数（相对基础赛道）：
 #   （default,关）1.0 —— 基线
 #   （ZSTD,开）  1.25 —— 来自 geo 实测
@@ -472,15 +438,15 @@ VARIANT_EST_FACTOR = {
 # run-bench.sh track_challenge 按 id 选 challenge（geo-snap 族 →
 # encrypted-store-snapshot，其余派生 full）—— 编排侧只枚举，不发明机制。
 # est 系数是保守估计（加密/探针臂无实测），跑完一轮用 --est 覆盖。
-SWITCH_ARMS = (
-    # (变体 id, 基座, 开关元数据, est 系数, 引擎限制)
-    ('geo-enc', 'geo', {'encrypted': True}, 1.1, 'easysearch'),
-    ('geo-snap', 'geo', {'snapshot': 's3'}, 1.15, 'easysearch'),
-    ('geo-snap-enc', 'geo', {'snapshot': 'enc_s3', 'encrypted': True}, 1.2, 'easysearch'),
-    ('hv1024x-int8', 'hv1024x', {'quant': 'int8_hnsw'}, 1.0, None),
-    ('hv1024x-bbq', 'hv1024x', {'quant': 'bbq_hnsw'}, 1.0, None),
-    ('sift1m-bbq', 'sift1m', {'quant': 'bbq_hnsw'}, 1.0, None),
-)
+SWITCH_ARMS = _CAT.arms
+
+
+# 数据集族：一个数据集在编排页上只占一张卡，卡内按「引擎口径 × mapping 档」排成
+# 网格。族成员仍然是各自独立的赛道 id —— runner 靠 id 选 track_dir / track_params /
+# track_engine，合并成一个 id 就表达不了"这一场跑哪套 mapping"。这里只决定展示归并，
+# 让三个 mapping 档别在页面上冒充三个数据集。
+TRACK_FAMILIES = _CAT.families
+FAMILY_MEMBERS = _CAT.family_members
 
 
 def challenge_of(tid):
@@ -538,6 +504,11 @@ def build_catalog():
                     'base': base, 'compression': None, 'source_reuse': None,
                     'engines': eng, 'variant': True, 'dataset': dataset,
                     'switches': sw, 'challenge': challenge_of(vid)}
+    # 数据集族：只影响编排页怎么归并展示，不改变 runner 的 id 契约。
+    for tid, (fam, row, col, mapping) in FAMILY_MEMBERS.items():
+        if tid in cat:
+            cat[tid].update({'family': fam, 'family_row': row,
+                             'family_col': col, 'mapping': mapping})
     return cat
 
 
@@ -545,11 +516,49 @@ TRACK_CATALOG = build_catalog()
 
 
 def refresh_catalog():
-    """重建赛道清单（控制台「刷新清单」用）：刷新从 tracks/ 定义文件读出的部分
-    （如 engines_of 的引擎支持）。基座清单 BASE_TRACKS 仍以代码为准 —— 新增赛道
-    要进编排目录走代码定版；临时赛道在编排页用「自定义」字段即可起跑。"""
-    global TRACK_CATALOG
+    """重建赛道清单（控制台「刷新车与赛道」用）：重读 tracks/catalog.json，再按它
+    重新派生压缩变体与「引擎支持」。改 JSON → 点刷新即生效，不用改代码、不用发版。
+    注意：catalog.json 只改展示与 est；真跑得起来的目录/参数仍在 vm-bench-lib.sh，
+    所以加赛道时两处都要动 —— 用 `python3 bench-tracks.py check` 对账。"""
+    global TRACK_CATALOG, _CAT, BASE_TRACKS, TRACK_GROUPS, BASE_GROUP
+    global CODEC_TOKENS, TOKEN_LABEL, TOKEN_CODEC, SWITCH_ARMS, TRACK_FAMILIES, FAMILY_MEMBERS
+    _CAT = T.load()
+    BASE_TRACKS = _CAT.bases
+    TRACK_GROUPS = _CAT.groups
+    BASE_GROUP = _CAT.group_of
+    CODEC_TOKENS = _CAT.codec_tokens
+    TOKEN_LABEL = _CAT.token_label
+    TOKEN_CODEC = _CAT.token_codec
+    SWITCH_ARMS = _CAT.arms
+    TRACK_FAMILIES = _CAT.families
+    FAMILY_MEMBERS = _CAT.family_members
     TRACK_CATALOG = build_catalog()
+
+
+def build_family_cards(catalog=None):
+    """把族成员整成前端直接渲染的网格：columns × rows，每格一个可勾的赛道 id。
+
+    缺格（某族没有那一档）返回空 cells，前端画「—」；不在清单里的成员自然不出现。
+    """
+    catalog = TRACK_CATALOG if catalog is None else catalog
+    cards = []
+    for fkey, spec in TRACK_FAMILIES.items():
+        rows = []
+        for rkey, rlabel, rnote in spec['rows']:
+            cells = []
+            for ckey, _clabel in spec['columns']:
+                tid = next((n for n, (f, r, c, _m) in FAMILY_MEMBERS.items()
+                            if f == fkey and r == rkey and c == ckey), None)
+                e = catalog.get(tid) if tid else None
+                if not e:
+                    continue
+                cells.append({'col': ckey, 'name': tid, 'mapping': e.get('mapping'),
+                              'est': e.get('est'), 'engines': e.get('engines')})
+            rows.append({'key': rkey, 'label': rlabel, 'note': rnote, 'cells': cells})
+        cards.append({'key': fkey, 'label': spec['label'], 'note': spec['note'],
+                      'columns': [{'key': k, 'label': v} for k, v in spec['columns']],
+                      'rows': rows})
+    return cards
 
 
 def track_est_map():
@@ -2320,8 +2329,9 @@ def api_race_detail(st, cid, fid):
     artifacts = []
     for name in ('%s-wq.md' % fid, '%s-wq-race.json' % fid,
                  '%s-wq-sidecar.json' % fid, '%s-expected-tasks.json' % fid):
-        if st.src.read_abs(posixpath.join(st.src.root, cid, 'results', name)) is not None:
-            artifacts.append(name)
+        rel = posixpath.join('results', name)
+        if st.src.read_abs(posixpath.join(st.src.root, cid, rel)) is not None:
+            artifacts.append(rel)
     return 200, {'cid': cid, 'fid': fid, 'plan': plan_row, 'races': race_rows,
                  'progress': prog_lines, 'metrics': metrics, 'artifacts': artifacts}
 
@@ -2649,6 +2659,7 @@ def _route_get_core(st, path, q):
             # 全部可起跑的赛道（不是只有 ds-*）：geo/codec 变体、hnsw、hv1024、nested
             'tracks': [dict(v, name=k) for k, v in TRACK_CATALOG.items()],
             'track_groups': TRACK_GROUPS,
+            'families': build_family_cards(),
             'base_tracks': sorted(BASE_TRACKS),
             'codec_tokens': CODEC_TOKENS,
             'token_label': TOKEN_LABEL,
